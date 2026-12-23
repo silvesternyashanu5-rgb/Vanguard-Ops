@@ -6,6 +6,8 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(({command}) => {
   const isBuild = command === 'build';
+  const rawBase = process.env.VITE_BASE_PATH || '/';
+  const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
 
   const runtimeCaching: Array<{
     urlPattern: RegExp | ((opts: {url: URL; request?: Request}) => boolean);
@@ -48,8 +50,8 @@ export default defineConfig(({command}) => {
     {
       urlPattern: ({url}) =>
         url.origin === self.location.origin &&
-        (url.pathname.startsWith('/audio/') ||
-          url.pathname.startsWith('/assets/')),
+        (url.pathname.includes('/audio/') ||
+          url.pathname.includes('/assets/')),
       handler: 'CacheFirst',
       options: {
         cacheName: 'vanguard-static-media-cache',
@@ -65,8 +67,8 @@ export default defineConfig(({command}) => {
     {
       urlPattern: ({url}) =>
         url.origin === self.location.origin &&
-        (url.pathname === '/api/voices/manifest' ||
-          url.pathname === '/api/ranked'),
+        (url.pathname.endsWith('/api/voices/manifest') ||
+          url.pathname.endsWith('/api/ranked')),
       handler: 'NetworkFirst',
       options: {
         cacheName: 'vanguard-api-fallback-cache',
@@ -126,6 +128,7 @@ export default defineConfig(({command}) => {
   }
 
   return {
+    base,
     plugins: [
       react(),
       tailwindcss(),
@@ -142,7 +145,7 @@ export default defineConfig(({command}) => {
           'assets/aistudio/1797278009374_2c02334d.jpg',
         ],
         manifest: {
-          id: '/',
+          id: base,
           name: 'Vanguard Ops: 3D Tactical Deathmatch',
           short_name: 'VanguardOps',
           description: 'High-octane 3D tactical arena shooter featuring iconic heroes, realistic combat physics, custom camera zoom, and offline arena skirmishes.',
@@ -154,24 +157,24 @@ export default defineConfig(({command}) => {
           display: 'fullscreen',
           display_override: ['fullscreen', 'standalone'],
           orientation: 'landscape',
-          start_url: '/',
-          scope: '/',
+          start_url: base,
+          scope: base,
           categories: ['games', 'action'],
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: `${base}pwa-192x192.png`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: `${base}pwa-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: `${base}pwa-maskable-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -182,8 +185,8 @@ export default defineConfig(({command}) => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
-          navigateFallback: isBuild ? '/index.html' : undefined,
-          navigateFallbackDenylist: [/^\/api\//, /^\/sw\.js$/, /^\/dev-sw\.js$/, /^\/pwa-sw\.js$/],
+          navigateFallback: isBuild ? `${base}index.html` : undefined,
+          navigateFallbackDenylist: [/^\/api\//, /\/sw\.js$/, /\/dev-sw\.js$/, /\/pwa-sw\.js$/],
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,webp,svg,woff,woff2,wav,mp3}'],
           globIgnores: ['**/sw.js', '**/dev-sw.js', '**/pwa-sw.js', '**/assets/aistudio/**'],

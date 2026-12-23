@@ -20,7 +20,7 @@ export const VanguardLogo: React.FC<VanguardLogoProps> = ({
   if (!imgError) {
     return (
       <img
-        src="/assets/aistudio/1797278009374_2c02334d.jpg"
+        src={`${import.meta.env.BASE_URL}assets/aistudio/1797278009374_2c02334d.jpg`}
         alt="Vanguard Ops Logo"
         width={size}
         height={size}

@@ -1172,25 +1172,25 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
                     {
                       title: 'Home Section — Tactical Lobby Pulse',
                       meta: '96 BPM • Home / Lobby Music',
-                      src: '/audio/home_lobby_music.mp3',
+                      src: `${import.meta.env.BASE_URL}audio/home_lobby_music.mp3`,
                       filename: 'home_lobby_music.mp3',
                     },
                     {
                       title: 'Playing Mode — Heroic Clash',
                       meta: '136 BPM • Signature Arena Theme',
-                      src: '/audio/battle_heroic_clash.mp3',
+                      src: `${import.meta.env.BASE_URL}audio/battle_heroic_clash.mp3`,
                       filename: 'battle_heroic_clash.mp3',
                     },
                     {
                       title: 'Playing Mode — Cyber Rush',
                       meta: '136 BPM • Neon Synth Theme',
-                      src: '/audio/battle_cyber_rush.mp3',
+                      src: `${import.meta.env.BASE_URL}audio/battle_cyber_rush.mp3`,
                       filename: 'battle_cyber_rush.mp3',
                     },
                     {
                       title: 'Playing Mode — Cosmic Overture',
                       meta: '128 BPM • Cosmic / Moon Theme',
-                      src: '/audio/battle_cosmic_overture.mp3',
+                      src: `${import.meta.env.BASE_URL}audio/battle_cosmic_overture.mp3`,
                       filename: 'battle_cosmic_overture.mp3',
                     },
                   ].map(track => (

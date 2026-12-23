@@ -1099,7 +1099,7 @@ class SoundEngine {
     // 2. Always check bundled static WAV files FIRST (works online & offline, zero API credits!)
     if (!opts?.forceBypassCooldown) {
       try {
-        const staticUrl = `/audio/voices/${encodeURIComponent(operatorId)}/${encodeURIComponent(lineKey)}.wav`;
+        const staticUrl = `${import.meta.env.BASE_URL}audio/voices/${encodeURIComponent(operatorId)}/${encodeURIComponent(lineKey)}.wav`;
         const res = await fetch(staticUrl);
         if (res.ok) {
           const contentType = res.headers.get('content-type') || '';
