@@ -1,0 +1,234 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Persistent player profile storing zero-initialized currencies, unlocked characters/skins, daily mission progress, and lifetime arena stats.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Authenticated Firebase user UID",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Player callsign displayed in lobby and scoreboards",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "credits": {
+          "type": "integer",
+          "description": "Standard Credits (C) balance, initialized at 0"
+        },
+        "cashPoints": {
+          "type": "integer",
+          "description": "Cash Points (CP) balance, initialized at 0"
+        },
+        "xp": {
+          "type": "integer",
+          "description": "Real career XP starting at 0 (Level 0) and advancing through matches and missions"
+        },
+        "unlockedOperatorIds": {
+          "type": "array",
+          "description": "List of unlocked character operator IDs (capped at 60)"
+        },
+        "unlockedSkinIds": {
+          "type": "array",
+          "description": "List of unlocked skin/transformation IDs (capped at 200)"
+        },
+        "selectedOperatorId": {
+          "type": "string",
+          "description": "Currently equipped operator ID",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "selectedMapId": {
+          "type": "string",
+          "description": "Currently selected arena map ID",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dailyDate": {
+          "type": "string",
+          "description": "UTC date string YYYY-MM-DD for active daily missions cycle",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "dailyKills": {
+          "type": "integer",
+          "description": "Eliminations recorded during the current daily cycle"
+        },
+        "dailyMatches": {
+          "type": "integer",
+          "description": "Matches completed during the current daily cycle"
+        },
+        "dailyWins": {
+          "type": "integer",
+          "description": "Matches won during the current daily cycle"
+        },
+        "dailyAbilities": {
+          "type": "integer",
+          "description": "Special skills/abilities activated during the current daily cycle"
+        },
+        "dailyDamage": {
+          "type": "integer",
+          "description": "Total damage dealt during the current daily cycle"
+        },
+        "dailyAdsWatched": {
+          "type": "integer",
+          "description": "Full rewarded ads watched during the current daily cycle"
+        },
+        "totalAdsWatched": {
+          "type": "integer",
+          "description": "Lifetime full rewarded ads watched for ad-unlockable heroes"
+        },
+        "adSkinTrials": {
+          "type": "object",
+          "description": "Map of transformation skinId -> remaining games unlocked via rewarded ad trial (max 2 games per ad)"
+        },
+        "heroAdProgress": {
+          "type": "object",
+          "description": "Individual per-hero ad watch counter (operatorId -> ads watched toward that hero)"
+        },
+        "hasCompletedTraining": {
+          "type": "boolean",
+          "description": "Whether the player has completed the interactive Training Center orientation"
+        },
+        "claimedMissionIds": {
+          "type": "array",
+          "description": "IDs of daily missions claimed during the current dailyDate"
+        },
+        "totalKills": {
+          "type": "integer",
+          "description": "Lifetime arena eliminations"
+        },
+        "totalDeaths": {
+          "type": "integer",
+          "description": "Lifetime arena deaths"
+        },
+        "totalWins": {
+          "type": "integer",
+          "description": "Lifetime arena victories"
+        },
+        "totalMatches": {
+          "type": "integer",
+          "description": "Lifetime matches played"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest profile update"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "credits",
+        "cashPoints",
+        "xp",
+        "unlockedOperatorIds",
+        "unlockedSkinIds",
+        "selectedOperatorId",
+        "selectedMapId",
+        "dailyDate",
+        "dailyKills",
+        "dailyMatches",
+        "dailyWins",
+        "dailyAbilities",
+        "dailyDamage",
+        "dailyAdsWatched",
+        "totalAdsWatched",
+        "adSkinTrials",
+        "heroAdProgress",
+        "hasCompletedTraining",
+        "claimedMissionIds",
+        "totalKills",
+        "totalDeaths",
+        "totalWins",
+        "totalMatches",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlayerEvent": {
+      "title": "PlayerEvent",
+      "description": "Immutable activity record saved for player matches, missions, unlocks, ads, training, and room renames.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Event document ID",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "description": "Event category",
+          "enum": ["match", "mission", "purchase", "ad_reward", "training", "room_rename", "room_created"],
+          "maxLength": 32
+        },
+        "title": {
+          "type": "string",
+          "description": "Short event headline",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "detail": {
+          "type": "string",
+          "description": "Human-readable event summary",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "timestamp": {
+          "type": "integer",
+          "description": "Epoch millisecond timestamp of the event"
+        },
+        "creditsDelta": {
+          "type": "integer",
+          "description": "Optional change in Credits"
+        },
+        "cpDelta": {
+          "type": "integer",
+          "description": "Optional change in Cash Points"
+        },
+        "xpDelta": {
+          "type": "integer",
+          "description": "Optional change in XP"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when event was recorded"
+        }
+      },
+      "required": ["id", "uid", "type", "title", "detail", "timestamp", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Per-player persistent game profile, currency balances (C/CP), unlocked characters/skins, daily mission state, and career combat records."
+    },
+    "/users/{userId}/events/{eventId}": {
+      "schema": {
+        "$ref": "#/entities/PlayerEvent"
+      },
+      "description": "Owner-isolated immutable event history log storing match results, mission claims, purchases, ad rewards, training completion, and room name changes."
+    }
+  }
+}

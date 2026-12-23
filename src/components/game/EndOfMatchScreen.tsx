@@ -191,8 +191,9 @@ export const EndOfMatchScreen: React.FC<EndOfMatchScreenProps> = ({
 
   const handleShare = () => {
     soundEngine.playUIClick('select');
+    const gameUrl = typeof window !== 'undefined' ? window.location.origin : '';
     navigator.clipboard?.writeText?.(
-      `💥 Match MVP in Vanguard Ops! Kills: ${stats.playerStats.kills} | Damage: ${stats.playerStats.totalDamage} | Score: ${stats.playerStats.score}`
+      `💥 Match MVP in Vanguard Ops! Kills: ${stats.playerStats.kills} | Damage: ${stats.playerStats.totalDamage} | Score: ${stats.playerStats.score}${gameUrl ? ` — Play now: ${gameUrl}` : ''}`
     );
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2000);
@@ -617,7 +618,11 @@ export const EndOfMatchScreen: React.FC<EndOfMatchScreenProps> = ({
 
               <div className="flex justify-between text-[10px] font-mono-tactical text-zinc-500">
                 <span>LVL {stats.rewards.previousLevel}</span>
-                <span>LEVEL UP BONUS UNLOCKED!</span>
+                <span className={stats.rewards.currentLevel > stats.rewards.previousLevel ? 'text-amber-400 font-bold' : ''}>
+                  {stats.rewards.currentLevel > stats.rewards.previousLevel
+                    ? `LEVEL UP! (+${stats.rewards.currentLevel - stats.rewards.previousLevel} LVL)`
+                    : `${stats.rewards.levelProgressPercent}% TO NEXT LEVEL`}
+                </span>
                 <span>LVL {stats.rewards.currentLevel + 1} (NEXT)</span>
               </div>
             </div>

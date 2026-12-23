@@ -1,9 +1,10 @@
-import React, { useState, useRef } from 'react';
-import { ArrowLeft, Sliders, Volume2, Monitor, Target, Check, RotateCcw, Move, ZoomIn } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { ArrowLeft, Sliders, Volume2, Monitor, Target, Check, RotateCcw, Move, ZoomIn, User, LogOut, Mail, Download, Music } from 'lucide-react';
 import { CustomHudLayout, GameSettings } from '../../types/game';
 import { soundEngine } from '../../audio/soundEngine';
 import { DEFAULT_HUD_LAYOUT, getControlProfileForOperator } from '../../data/operatorControls';
 import { CAMERA_VIEWPOINT_PRESETS, DEFAULT_SETTINGS, OPERATORS } from '../../data/gameData';
+import { HeroVoiceStudio } from '../HeroVoiceStudio';
 
 interface SettingsLayerProps {
   settings: GameSettings;
@@ -13,6 +14,13 @@ interface SettingsLayerProps {
   onExitMatch?: () => void;
   onEnterLiveHudEdit?: () => void;
   onEnterLiveZoomEdit?: () => void;
+  onEnterTrainingCenter?: () => void;
+  accountEmail?: string | null;
+  displayName?: string;
+  onRenameRoom?: (newName: string) => void;
+  onOpenLoginScreen?: () => void;
+  onLeaveGuestVisit?: () => void;
+  onSignOutAccount?: () => void;
 }
 
 type LayoutSlotKey = keyof CustomHudLayout;
@@ -33,8 +41,23 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
   onExitMatch,
   onEnterLiveHudEdit,
   onEnterLiveZoomEdit,
+  onEnterTrainingCenter,
+  accountEmail,
+  displayName,
+  onRenameRoom,
+  onOpenLoginScreen,
+  onLeaveGuestVisit,
+  onSignOutAccount,
 }) => {
-  const [activeTab, setActiveTab] = useState<'controls' | 'camera' | 'audio' | 'graphics' | 'hud'>('controls');
+  const [activeTab, setActiveTab] = useState<'controls' | 'camera' | 'audio' | 'graphics' | 'hud' | 'account'>('controls');
+  const [roomNameDraft, setRoomNameDraft] = useState(displayName || 'Player');
+  const [roomNameSaved, setRoomNameSaved] = useState(false);
+
+  useEffect(() => {
+    if (displayName) {
+      setRoomNameDraft(displayName);
+    }
+  }, [displayName]);
   const [current, setCurrent] = useState<GameSettings>({
     ...DEFAULT_SETTINGS,
     ...settings,
@@ -59,6 +82,12 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
         updated.sfxVolume,
         updated.musicVolume
       );
+    }
+    if (partial.ultimateVoices !== undefined) {
+      soundEngine.setUltimateVoicesEnabled(updated.ultimateVoices ?? true);
+    }
+    if (partial.musicTrack !== undefined) {
+      soundEngine.setMusicTrackPreference(updated.musicTrack ?? 'auto');
     }
   };
 
@@ -89,11 +118,12 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
         {/* Setting Tabs */}
         <div className="flex items-center space-x-1 bg-zinc-900 p-1 rounded border border-zinc-800 overflow-x-auto shrink-0 max-w-[60%]">
           {[
-            { id: 'controls', label: 'CONTROLS', icon: Sliders },
-            { id: 'camera', label: 'CAMERA ZOOM', icon: ZoomIn },
+            { id: 'controls', label: 'CONTROLS & COMBAT', icon: Sliders },
+            { id: 'camera', label: 'VIEWPOINTS & CAMERA', icon: ZoomIn },
             { id: 'audio', label: 'AUDIO', icon: Volume2 },
             { id: 'graphics', label: 'GRAPHICS', icon: Monitor },
             { id: 'hud', label: 'CROSSHAIR & HUD', icon: Target },
+            ...(!isInGame ? [{ id: 'account', label: 'ACCOUNT', icon: User }] : []),
           ].map(tab => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -442,6 +472,32 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
 
                   <div className="flex items-center justify-between p-3 rounded bg-zinc-950/60 border border-zinc-800">
                     <div>
+                      <h4 className="font-heading font-bold text-sm text-white">Fire Button Drag-to-Aim</h4>
+                      <span className="text-xs text-zinc-400">Hold &amp; slide Attack/Shoot button to steer aim</span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={current.fireButtonAim ?? true}
+                      onChange={e => update({ fireButtonAim: e.target.checked })}
+                      className="w-5 h-5 accent-amber-500 cursor-pointer"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between p-3 rounded bg-zinc-950/60 border border-zinc-800">
+                    <div>
+                      <h4 className="font-heading font-bold text-sm text-white">Focus Hide While Aiming</h4>
+                      <span className="text-xs text-zinc-400">Hide skills &amp; extra buttons until Shoot is released</span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={current.focusHideOnAim ?? true}
+                      onChange={e => update({ focusHideOnAim: e.target.checked })}
+                      className="w-5 h-5 accent-amber-500 cursor-pointer"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between p-3 rounded bg-zinc-950/60 border border-zinc-800">
+                    <div>
                       <h4 className="font-heading font-bold text-sm text-white">Haptic Vibration Simulation</h4>
                       <span className="text-xs text-zinc-400">Tactile rumble feedback on gunfire</span>
                     </div>
@@ -451,6 +507,175 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
                       onChange={e => update({ vibration: e.target.checked })}
                       className="w-5 h-5 accent-amber-500 cursor-pointer"
                     />
+                  </div>
+                </div>
+              </div>
+
+              {/* CUSTOM ATTACK TRACKING & CINEMA EDITION VFX SETTINGS */}
+              <div className="bg-zinc-900/60 border border-zinc-800 p-5 rounded clip-tactical-sm space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-heading font-bold text-base text-amber-400 uppercase tracking-wider">
+                      Custom Combat Tracking &amp; Cinema Edition VFX
+                    </h3>
+                    <p className="text-xs text-zinc-400">
+                      Tune tracked punch hit rate, 2.0m slide/dodge evade window, and 3D fist / hit-wave / mist scale.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playUIClick('tab');
+                      update({
+                        attackTrackingChance: 78,
+                        dodgeEvadeDistance: 2.0,
+                        cinemaPunchVfx: true,
+                        cinemaPunchStyle: 'realistic_3d',
+                        cinemaPunchScale: 1.25,
+                      });
+                    }}
+                    className="flex items-center space-x-1.5 px-2.5 py-1 rounded bg-zinc-950 border border-zinc-700 hover:border-amber-400 text-[11px] font-mono-tactical text-zinc-300"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>RESET 78% / 2.0m</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-2 bg-zinc-950/60 border border-zinc-800 p-3 rounded">
+                    <div className="flex justify-between text-xs font-mono-tactical">
+                      <span className="text-zinc-300">ATTACK TRACKING CHANCE</span>
+                      <span className="text-amber-400 font-bold">{current.attackTrackingChance ?? 78}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="25"
+                      max="100"
+                      step="1"
+                      value={current.attackTrackingChance ?? 78}
+                      onChange={e => update({ attackTrackingChance: parseInt(e.target.value, 10) })}
+                      className="w-full accent-amber-500 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
+                    />
+                    <div className="flex gap-1.5 pt-1">
+                      {[43, 78, 100].map(val => (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => update({ attackTrackingChance: val })}
+                          className={`flex-1 py-1 rounded text-[10px] font-mono-tactical border ${
+                            (current.attackTrackingChance ?? 78) === val
+                              ? 'bg-amber-500 text-black border-amber-300 font-bold'
+                              : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-white'
+                          }`}
+                        >
+                          {val}% {val === 78 ? '(DEFAULT)' : val === 43 ? 'CLASSIC' : 'MAX'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 bg-zinc-950/60 border border-zinc-800 p-3 rounded">
+                    <div className="flex justify-between text-xs font-mono-tactical">
+                      <span className="text-zinc-300">EVADE BREAK DISTANCE</span>
+                      <span className="text-cyan-300 font-bold">{(current.dodgeEvadeDistance ?? 2.0).toFixed(1)}m</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.8"
+                      max="4.0"
+                      step="0.2"
+                      value={current.dodgeEvadeDistance ?? 2.0}
+                      onChange={e => update({ dodgeEvadeDistance: parseFloat(e.target.value) })}
+                      className="w-full accent-cyan-400 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
+                    />
+                    <span className="block text-[10px] text-zinc-500 font-mono-tactical">
+                      Slide or move {(current.dodgeEvadeDistance ?? 2.0).toFixed(1)}m away to evade tracked punches
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between p-3 rounded bg-zinc-950/60 border border-zinc-800">
+                    <div>
+                      <h4 className="font-heading font-bold text-sm text-white">3D Attack Effects &amp; Cinema Punches</h4>
+                      <span className="text-xs text-zinc-400">3D bullets, large sculpted fists, Omni rifts &amp; lightning trails</span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={current.cinemaPunchVfx ?? true}
+                      onChange={e => update({ cinemaPunchVfx: e.target.checked })}
+                      className="w-5 h-5 accent-amber-500 cursor-pointer"
+                    />
+                  </div>
+
+                  <div className="space-y-2 bg-zinc-950/60 border border-zinc-800 p-3 rounded">
+                    <div className="flex justify-between text-xs font-mono-tactical">
+                      <span className="text-zinc-300">FIST, BULLET &amp; WAVE SCALE</span>
+                      <span className="text-amber-400 font-bold">{(current.cinemaPunchScale ?? 1.25).toFixed(2)}x</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.75"
+                      max="2.0"
+                      step="0.05"
+                      value={current.cinemaPunchScale ?? 1.25}
+                      onChange={e => update({ cinemaPunchScale: parseFloat(e.target.value) })}
+                      className="w-full accent-amber-500 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
+                    />
+                  </div>
+
+                  <div className="md:col-span-2 space-y-2 bg-zinc-950/60 border border-zinc-800 p-3 rounded">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono-tactical">
+                      <span className="text-zinc-300">ATTACK EFFECT STYLE</span>
+                      <span className="text-cyan-300 font-bold uppercase">
+                        {(current.cinemaPunchStyle ?? 'realistic_3d') === 'realistic_3d'
+                          ? 'REALISTIC 3D (NO SMOKE)'
+                          : (current.cinemaPunchStyle ?? 'realistic_3d') === 'cinema_mist'
+                          ? 'CINEMA MIST (CLASSIC)'
+                          : 'BOTH (3D + MIST)'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {([
+                        {
+                          id: 'realistic_3d' as const,
+                          title: 'Realistic 3D',
+                          desc: '3D bullets, fists, lightning & shards (clean)',
+                        },
+                        {
+                          id: 'cinema_mist' as const,
+                          title: 'Cinema Mist',
+                          desc: 'Classic smoky anime punch & mist trails',
+                        },
+                        {
+                          id: 'both' as const,
+                          title: 'Both (Full VFX)',
+                          desc: '3D models + lightning + smoky mist clouds',
+                        },
+                      ]).map(opt => {
+                        const active = (current.cinemaPunchStyle ?? 'realistic_3d') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              soundEngine.playUIClick('tab');
+                              update({ cinemaPunchStyle: opt.id });
+                            }}
+                            className={`text-left p-2.5 rounded border transition-all ${
+                              active
+                                ? 'bg-amber-500/20 border-amber-400 text-white'
+                                : 'bg-zinc-900/70 border-zinc-800 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                            }`}
+                          >
+                            <div className={`text-xs font-mono-tactical font-bold ${active ? 'text-amber-300' : 'text-zinc-200'}`}>
+                              {opt.title}
+                            </div>
+                            <div className="text-[10px] text-zinc-400 mt-0.5 leading-snug">
+                              {opt.desc}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -464,14 +689,14 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
           const camFov = current.cameraFov ?? DEFAULT_SETTINGS.cameraFov ?? 54;
           const camHeight = current.cameraHeight ?? DEFAULT_SETTINGS.cameraHeight ?? 0.0;
           const camShoulder = current.cameraShoulder ?? DEFAULT_SETTINGS.cameraShoulder ?? 0.0;
+          const camPitch = current.cameraPitchOffset ?? DEFAULT_SETTINGS.cameraPitchOffset ?? 0;
 
           const approxDistMeters = (2.15 * camZoom).toFixed(2);
-          // Visual silhouette scaling in preview viewport
           const heroVisualScale = Number(
-            Math.max(0.42, Math.min(1.55, (1.0 / camZoom) * (54 / camFov))).toFixed(2)
+            Math.max(0.32, Math.min(1.55, (1.0 / camZoom) * (54 / camFov))).toFixed(2)
           );
-          const heroShiftX = -camShoulder * 48;
-          const heroShiftY = camHeight * 38;
+          const heroShiftX = -camShoulder * 44;
+          const heroShiftY = Math.min(46, Math.max(-24, camHeight * 8 - camPitch * 0.35));
 
           return (
             <div className="space-y-5">
@@ -480,10 +705,10 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
                   <div>
                     <h3 className="font-heading font-bold text-sm sm:text-base text-amber-400 uppercase tracking-wider flex items-center space-x-2">
                       <ZoomIn className="w-4 h-4" />
-                      <span>CAMERA ZOOM &amp; CUSTOM VIEWING POINT</span>
+                      <span>CAMERA VIEWPOINTS &amp; CUSTOM ANGLES</span>
                     </h3>
                     <p className="text-[11px] text-zinc-400 font-mono-tactical">
-                      Customize camera distance, lens FOV, vertical height, and over-the-shoulder framing.
+                      Switch between Over-Shoulder, Hero Low, From Up, Sky View, or save your own custom viewpoint.
                     </p>
                   </div>
 
@@ -497,7 +722,7 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
                         className="flex items-center space-x-1.5 px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-black text-[11px] font-mono-tactical font-black active:scale-95 transition-all"
                       >
                         <ZoomIn className="w-3.5 h-3.5" />
-                        <span>EDIT ZOOM LIVE IN-GAME</span>
+                        <span>EDIT LIVE IN-GAME</span>
                       </button>
                     )}
 
@@ -509,6 +734,7 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
                           cameraFov: 54,
                           cameraHeight: 0.0,
                           cameraShoulder: 0.0,
+                          cameraPitchOffset: 0,
                         });
                       }}
                       className="flex items-center space-x-1.5 px-2.5 py-1 rounded bg-zinc-950 border border-zinc-700 hover:border-amber-400 text-[11px] font-mono-tactical text-zinc-300 hover:text-amber-300 active:scale-95 transition-all"
@@ -564,19 +790,54 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
                     </div>
                   </div>
 
-                  {/* Right Side: Presets + 4 Precision Sliders */}
+                  {/* Right Side: Presets + Custom Save + Precision Sliders */}
                   <div className="md:col-span-3 space-y-3">
                     <div className="space-y-1.5">
-                      <span className="text-[10px] font-mono-tactical text-zinc-400 uppercase tracking-wider">
-                        VIEWING POINT PRESETS
-                      </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-mono-tactical text-zinc-400 uppercase tracking-wider">
+                          VIEWPOINT PRESETS (FROM UP / SHOULDER / LOW)
+                        </span>
+                        <div className="flex items-center space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              soundEngine.playUIClick('select');
+                              update({
+                                customCameraPreset: {
+                                  cameraZoom: camZoom,
+                                  cameraFov: camFov,
+                                  cameraHeight: camHeight,
+                                  cameraShoulder: camShoulder,
+                                  cameraPitchOffset: camPitch,
+                                },
+                              });
+                            }}
+                            className="px-2 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/60 text-cyan-200 text-[10px] font-mono-tactical font-bold"
+                          >
+                            SAVE CUSTOM
+                          </button>
+                          {current.customCameraPreset && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                soundEngine.playUIClick('select');
+                                update({ ...current.customCameraPreset });
+                              }}
+                              className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/60 text-amber-200 text-[10px] font-mono-tactical font-bold"
+                            >
+                              MY CUSTOM
+                            </button>
+                          )}
+                        </div>
+                      </div>
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                         {CAMERA_VIEWPOINT_PRESETS.map(preset => {
                           const isMatch =
-                            Math.abs(camZoom - preset.cameraZoom) < 0.03 &&
+                            Math.abs(camZoom - preset.cameraZoom) < 0.04 &&
                             Math.abs(camFov - preset.cameraFov) <= 1 &&
-                            Math.abs(camHeight - preset.cameraHeight) < 0.04 &&
-                            Math.abs(camShoulder - preset.cameraShoulder) < 0.04;
+                            Math.abs(camHeight - preset.cameraHeight) < 0.08 &&
+                            Math.abs(camShoulder - preset.cameraShoulder) < 0.04 &&
+                            Math.abs(camPitch - preset.cameraPitchOffset) <= 2;
                           return (
                             <button
                               key={preset.id}
@@ -588,9 +849,10 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
                                   cameraFov: preset.cameraFov,
                                   cameraHeight: preset.cameraHeight,
                                   cameraShoulder: preset.cameraShoulder,
+                                  cameraPitchOffset: preset.cameraPitchOffset,
                                 });
                               }}
-                              className={`py-1.5 px-2 rounded text-[11px] font-mono-tactical uppercase border transition-all whitespace-nowrap ${
+                              className={`py-1.5 px-2 rounded text-[10px] font-mono-tactical uppercase border transition-all whitespace-nowrap ${
                                 isMatch
                                   ? 'bg-amber-500 text-black border-amber-300 font-bold'
                                   : 'bg-zinc-950 text-zinc-300 border-zinc-800 hover:border-amber-400'
@@ -615,7 +877,7 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
                         <button
                           type="button"
                           onClick={() =>
-                            update({ cameraZoom: Math.max(0.55, Number((camZoom - 0.05).toFixed(2))) })
+                            update({ cameraZoom: Math.max(0.55, Number((camZoom - 0.08).toFixed(2))) })
                           }
                           className="w-6 h-6 rounded bg-zinc-900 border border-zinc-700 hover:border-amber-400 text-white font-bold text-xs flex items-center justify-center shrink-0"
                         >
@@ -624,7 +886,7 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
                         <input
                           type="range"
                           min="0.55"
-                          max="2.2"
+                          max="3.2"
                           step="0.02"
                           value={camZoom}
                           onChange={e => update({ cameraZoom: parseFloat(e.target.value) })}
@@ -633,7 +895,7 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
                         <button
                           type="button"
                           onClick={() =>
-                            update({ cameraZoom: Math.min(2.2, Number((camZoom + 0.05).toFixed(2))) })
+                            update({ cameraZoom: Math.min(3.2, Number((camZoom + 0.08).toFixed(2))) })
                           }
                           className="w-6 h-6 rounded bg-zinc-900 border border-zinc-700 hover:border-amber-400 text-white font-bold text-xs flex items-center justify-center shrink-0"
                         >
@@ -675,20 +937,20 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
                       </div>
                     </div>
 
-                    {/* 3 & 4. Vertical Height & Shoulder Side Offset */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {/* 3, 4, 5. Vertical Height, Shoulder Side & Angle Tilt (From Up) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                       <div className="space-y-1 bg-zinc-950/60 border border-zinc-800/80 p-2.5 rounded">
                         <div className="flex justify-between text-[11px] font-mono-tactical">
-                          <span className="text-zinc-300">HEIGHT ANGLE</span>
+                          <span className="text-zinc-300">HEIGHT</span>
                           <span className="text-amber-400 font-bold">
                             {camHeight >= 0 ? `+${camHeight.toFixed(2)}m` : `${camHeight.toFixed(2)}m`}
                           </span>
                         </div>
                         <input
                           type="range"
-                          min="-0.45"
-                          max="0.85"
-                          step="0.02"
+                          min="-0.60"
+                          max="10.0"
+                          step="0.05"
                           value={camHeight}
                           onChange={e => update({ cameraHeight: parseFloat(e.target.value) })}
                           className="w-full accent-amber-500 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
@@ -697,23 +959,41 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
 
                       <div className="space-y-1 bg-zinc-950/60 border border-zinc-800/80 p-2.5 rounded">
                         <div className="flex justify-between text-[11px] font-mono-tactical">
-                          <span className="text-zinc-300">SHOULDER OFFSET</span>
+                          <span className="text-zinc-300">SHOULDER</span>
                           <span className="text-amber-400 font-bold">
                             {Math.abs(camShoulder) < 0.02
                               ? 'CENTER'
                               : camShoulder > 0
-                              ? `R +${camShoulder.toFixed(2)}m`
-                              : `L ${camShoulder.toFixed(2)}m`}
+                              ? `R+${camShoulder.toFixed(2)}`
+                              : `L${camShoulder.toFixed(2)}`}
                           </span>
                         </div>
                         <input
                           type="range"
-                          min="-0.85"
-                          max="0.85"
+                          min="-0.95"
+                          max="0.95"
                           step="0.02"
                           value={camShoulder}
                           onChange={e => update({ cameraShoulder: parseFloat(e.target.value) })}
                           className="w-full accent-amber-500 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="space-y-1 bg-zinc-950/60 border border-zinc-800/80 p-2.5 rounded">
+                        <div className="flex justify-between text-[11px] font-mono-tactical">
+                          <span className="text-zinc-300">ANGLE TILT</span>
+                          <span className="text-cyan-300 font-bold">
+                            {camPitch === 0 ? '0°' : camPitch < 0 ? `${camPitch}° UP` : `+${camPitch}° LOW`}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="-65"
+                          max="25"
+                          step="1"
+                          value={camPitch}
+                          onChange={e => update({ cameraPitchOffset: parseInt(e.target.value, 10) })}
+                          className="w-full accent-cyan-400 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
                         />
                       </div>
                     </div>
@@ -769,7 +1049,7 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
               {/* Music Volume */}
               <div className="space-y-2">
                 <div className="flex justify-between text-xs font-mono-tactical">
-                  <span className="text-zinc-400">AMBIENT DRONE & MUSIC</span>
+                  <span className="text-zinc-400">ARENA SOUNDTRACK &amp; LOBBY MUSIC</span>
                   <span className="text-amber-400 font-bold">{Math.round(current.musicVolume * 100)}%</span>
                 </div>
                 <input
@@ -783,10 +1063,92 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
                 />
               </div>
 
+              {/* Soundtrack Theme Selector */}
+              <div className="space-y-2 p-3 rounded bg-zinc-950/60 border border-zinc-800">
+                <div className="flex justify-between items-center">
+                  <div>
+                    <h4 className="font-heading font-bold text-sm text-white">In-Game Battle Music Theme</h4>
+                    <span className="text-xs text-zinc-400">Custom 136 BPM arena soundtrack composed for this game</span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                  {[
+                    { id: 'auto' as const, label: 'AUTO (MAP)' },
+                    { id: 'heroic_clash' as const, label: 'HEROIC CLASH' },
+                    { id: 'cyber_rush' as const, label: 'CYBER RUSH' },
+                    { id: 'cosmic_overture' as const, label: 'COSMIC OVERTURE' },
+                  ].map(tr => {
+                    const active = (current.musicTrack ?? 'auto') === tr.id;
+                    return (
+                      <button
+                        key={tr.id}
+                        type="button"
+                        onClick={() => {
+                          soundEngine.playUIClick('tab');
+                          update({ musicTrack: tr.id });
+                        }}
+                        className={`py-1.5 px-2 rounded text-[11px] font-mono-tactical border transition-all ${
+                          active
+                            ? 'bg-amber-500 text-black border-amber-300 font-black'
+                            : 'bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-amber-400'
+                        }`}
+                      >
+                        {tr.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Character Ultimate Voices */}
+              <div className="p-3 rounded bg-zinc-950/60 border border-zinc-800 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h4 className="font-heading font-bold text-sm text-white">Character Ultimate Voices</h4>
+                    <span className="text-xs text-zinc-400">Characters shout signature voice lines when triggering ultimate powers</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={current.ultimateVoices ?? true}
+                    onChange={e => update({ ultimateVoices: e.target.checked })}
+                    className="w-5 h-5 accent-amber-500 cursor-pointer"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-zinc-800/80">
+                  <span className="text-[10px] font-mono-tactical text-zinc-400 mr-1">TEST VOICE:</span>
+                  {[
+                    { id: 'saitama', move: 'tier0', label: 'Saitama' },
+                    { id: 'son_goku', move: 'kamehameha', label: 'Goku' },
+                    { id: 'satoru_gojo', move: 'super', label: 'Gojo' },
+                    { id: 'the_flash', move: 'super', label: 'Flash' },
+                    { id: 'green_lantern', move: 'super', label: 'Green Lantern' },
+                    { id: 'superman', move: 'super', label: 'Superman' },
+                    { id: 'batman', move: 'super', label: 'Batman' },
+                    { id: 'shazam_champion', move: 'super', label: 'Shazam' },
+                    { id: 'king_opm', move: 'super', label: 'King' },
+                    { id: 'zenitsu_agatsuma', move: 'super', label: 'Zenitsu' },
+                    { id: 'tanjiro_kamado', move: 'super', label: 'Tanjiro' },
+                    { id: 'muzan_kibutsuji', move: 'super', label: 'Muzan' },
+                  ].map(sample => (
+                    <button
+                      key={sample.id}
+                      type="button"
+                      onClick={() => {
+                        soundEngine.setUltimateVoicesEnabled(true);
+                        soundEngine.playCharacterUltimateVoice(sample.id, sample.move);
+                      }}
+                      className="px-2 py-0.5 rounded bg-zinc-900 hover:bg-amber-500/20 border border-zinc-700 hover:border-amber-400 text-[10px] font-mono-tactical text-amber-300 transition-colors"
+                    >
+                      ▶ {sample.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="flex items-center justify-between p-3 rounded bg-zinc-950/60 border border-zinc-800">
                 <div>
                   <h4 className="font-heading font-bold text-sm text-white">Radio Combat Announcer</h4>
-                  <span className="text-xs text-zinc-400">Voice callouts for killstreaks, quad damage & match state</span>
+                  <span className="text-xs text-zinc-400">Voice callouts for killstreaks, quad damage &amp; match state</span>
                 </div>
                 <input
                   type="checkbox"
@@ -795,6 +1157,68 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
                   className="w-5 h-5 accent-amber-500 cursor-pointer"
                 />
               </div>
+
+              {/* Soundtrack MP3 Preview & Download */}
+              <div className="space-y-3 p-3.5 rounded bg-zinc-950/70 border border-zinc-800">
+                <div className="flex items-center space-x-2">
+                  <Music className="w-4 h-4 text-amber-400" />
+                  <div>
+                    <h4 className="font-heading font-bold text-sm text-white">Game Background Music (MP3 Audio)</h4>
+                    <span className="text-xs text-zinc-400">Listen or download the Home Screen &amp; Playing Mode tracks as MP3 files</span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {[
+                    {
+                      title: 'Home Section — Tactical Lobby Pulse',
+                      meta: '96 BPM • Home / Lobby Music',
+                      src: '/audio/home_lobby_music.mp3',
+                      filename: 'home_lobby_music.mp3',
+                    },
+                    {
+                      title: 'Playing Mode — Heroic Clash',
+                      meta: '136 BPM • Signature Arena Theme',
+                      src: '/audio/battle_heroic_clash.mp3',
+                      filename: 'battle_heroic_clash.mp3',
+                    },
+                    {
+                      title: 'Playing Mode — Cyber Rush',
+                      meta: '136 BPM • Neon Synth Theme',
+                      src: '/audio/battle_cyber_rush.mp3',
+                      filename: 'battle_cyber_rush.mp3',
+                    },
+                    {
+                      title: 'Playing Mode — Cosmic Overture',
+                      meta: '128 BPM • Cosmic / Moon Theme',
+                      src: '/audio/battle_cosmic_overture.mp3',
+                      filename: 'battle_cosmic_overture.mp3',
+                    },
+                  ].map(track => (
+                    <div
+                      key={track.filename}
+                      className="p-2.5 rounded bg-zinc-900/90 border border-zinc-800 space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-heading font-bold text-amber-300 truncate">{track.title}</div>
+                          <div className="text-[10px] font-mono-tactical text-zinc-400">{track.meta}</div>
+                        </div>
+                        <a
+                          href={track.src}
+                          download={track.filename}
+                          className="inline-flex items-center space-x-1 px-2 py-1 rounded bg-amber-500 hover:bg-amber-400 text-black text-[10px] font-mono-tactical font-bold shrink-0 transition-colors"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>MP3</span>
+                        </a>
+                      </div>
+                      <audio controls preload="none" src={track.src} className="w-full h-8" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <HeroVoiceStudio />
             </div>
           </div>
         )}
@@ -947,6 +1371,126 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
             </div>
           </div>
         )}
+
+        {/* ACCOUNT TAB */}
+        {activeTab === 'account' && !isInGame && (
+          <div className="space-y-6">
+            <div className="bg-zinc-900/60 border border-zinc-800 p-5 rounded clip-tactical-sm space-y-5">
+              <div>
+                <h3 className="font-heading font-bold text-base text-amber-400 uppercase tracking-wider flex items-center space-x-2">
+                  <User className="w-4 h-4" />
+                  <span>PLAYER ACCOUNT</span>
+                </h3>
+                <p className="text-xs text-zinc-400 mt-1">
+                  Manage your signed-in email account or switch between Guest mode and an email profile.
+                </p>
+              </div>
+
+              <div className="p-4 rounded bg-zinc-950/70 border border-zinc-800 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-xs font-medium text-emerald-400">
+                      {accountEmail ? 'Signed In with Email (Cloud Sync)' : 'Saved Guest Room'}
+                    </div>
+                    <div className="font-heading font-bold text-base text-white truncate">
+                      {displayName || accountEmail || 'Guest Room'}
+                    </div>
+                    <p className="text-xs text-zinc-400">
+                      {accountEmail
+                        ? 'Your unlocked heroes, skins, credits, daily missions, and event history stay synced to your account.'
+                        : 'Your Guest Room information, unlocks, credits, and event history are saved automatically in this game.'}
+                    </p>
+                  </div>
+
+                  {accountEmail ? (
+                    onSignOutAccount && (
+                      <button
+                        onClick={() => {
+                          soundEngine.playUIClick('back');
+                          onSignOutAccount();
+                        }}
+                        className="min-h-[42px] px-4 py-2 rounded bg-zinc-900 hover:bg-red-950/70 border border-zinc-700 hover:border-red-500/60 text-zinc-200 hover:text-red-200 font-heading font-semibold text-xs uppercase tracking-wider flex items-center justify-center space-x-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <LogOut className="w-4 h-4" />
+                        <span>Sign Out</span>
+                      </button>
+                    )
+                  ) : (
+                    <div className="flex flex-col sm:flex-row gap-2 shrink-0">
+                      {onOpenLoginScreen && (
+                        <button
+                          onClick={() => {
+                            soundEngine.playUIClick('select');
+                            onOpenLoginScreen();
+                          }}
+                          className="min-h-[42px] px-4 py-2 rounded bg-amber-500 hover:bg-amber-400 text-black font-heading font-bold text-xs uppercase tracking-wider flex items-center justify-center space-x-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Mail className="w-4 h-4" />
+                          <span>Sign In with Email</span>
+                        </button>
+                      )}
+                      {onLeaveGuestVisit && (
+                        <button
+                          onClick={() => {
+                            soundEngine.playUIClick('back');
+                            onLeaveGuestVisit();
+                          }}
+                          className="min-h-[42px] px-4 py-2 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 font-heading font-semibold text-xs uppercase tracking-wider flex items-center justify-center space-x-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <LogOut className="w-4 h-4" />
+                          <span>Switch Account</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {onRenameRoom && (
+                  <div className="pt-3 border-t border-zinc-800 space-y-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                      <label htmlFor="settings-room-name" className="text-xs font-mono-tactical text-zinc-300 shrink-0">
+                        USERNAME:
+                      </label>
+                      <input
+                        id="settings-room-name"
+                        type="text"
+                        maxLength={64}
+                        value={roomNameDraft}
+                        onChange={e => setRoomNameDraft(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter' && roomNameDraft.trim()) {
+                            soundEngine.playUIClick('select');
+                            onRenameRoom(roomNameDraft.trim());
+                            setRoomNameSaved(true);
+                            window.setTimeout(() => setRoomNameSaved(false), 2000);
+                          }
+                        }}
+                        className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 focus:border-amber-400 rounded px-3 py-2 text-xs text-white outline-none select-text"
+                        placeholder="Enter your username..."
+                      />
+                      <button
+                        onClick={() => {
+                          const trimmed = roomNameDraft.trim();
+                          if (!trimmed) return;
+                          soundEngine.playUIClick('select');
+                          onRenameRoom(trimmed);
+                          setRoomNameSaved(true);
+                          window.setTimeout(() => setRoomNameSaved(false), 2000);
+                        }}
+                        className="px-4 py-2 rounded bg-amber-500 hover:bg-amber-400 text-black font-heading font-bold text-xs uppercase shrink-0"
+                      >
+                        {roomNameSaved ? 'Saved!' : 'Save Username'}
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-zinc-400">
+                      Changing your username keeps all your heroes, XP, credits, match history, and ranked rating.
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Bottom Settings Footer with Unmistakable Back Button */}
@@ -973,9 +1517,22 @@ export const SettingsLayer: React.FC<SettingsLayerProps> = ({
             EXIT MATCH TO LOBBY
           </button>
         ) : (
-          <span className="text-[11px] font-mono-tactical text-zinc-500 uppercase tracking-wider hidden sm:inline">
-            ALL CHANGES APPLIED AUTOMATICALLY
-          </span>
+          <div className="flex items-center space-x-3">
+            {onEnterTrainingCenter && (
+              <button
+                onClick={() => {
+                  soundEngine.playUIClick('select');
+                  onEnterTrainingCenter();
+                }}
+                className="px-3.5 py-1.5 rounded bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/70 text-cyan-200 font-heading font-bold uppercase text-xs tracking-wider active:scale-95 transition-all"
+              >
+                ENTER TRAINING CENTER
+              </button>
+            )}
+            <span className="text-[11px] font-mono-tactical text-zinc-500 uppercase tracking-wider hidden sm:inline">
+              ALL CHANGES APPLIED AUTOMATICALLY
+            </span>
+          </div>
         )}
       </div>
     </div>

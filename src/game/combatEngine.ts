@@ -12,8 +12,12 @@ import {
   EndOfMatchStats,
   MatchAward,
   MatchLaunchConfig,
-  MaxwellElement
+  MaxwellElement,
+  KillScorePopupData,
+  DualUltimateClashHudState,
+  DuelOpponentStatus
 } from '../types/game';
+import { multiplayerClient, ClashNetworkEvent } from '../services/multiplayerClient';
 import { buildArenaMap, BuiltMap } from './mapBuilder';
 import {
   clipCameraRayAgainstObstacles,
@@ -21,8 +25,56 @@ import {
   resolveCharacterCollision,
 } from './collision';
 import { createOperatorMesh, createPowerUpMesh, createWeaponMesh, createWitchMesh } from './threeModels';
+import {
+  enforceSaitamaCapeClearance,
+  SaitamaExpression,
+  setSaitamaExpression,
+} from './saitamaModel';
+import {
+  createFlowingAura,
+  disposeFlowingAura,
+  FlowingAuraInstance,
+  resolveAuraPalette,
+  updateFlowingAura,
+} from './flowingAuraSystem';
 import { soundEngine } from '../audio/soundEngine';
 import { ArcanumDynamicWorldSimulator } from './arcanumWorldSimulator';
+import {
+  attachCinemaHitWaveCollar,
+  buildCinemaFistGroup,
+  buildRealistic3DBulletGroup,
+  buildRealistic3DConstructBeam,
+  CinemaMistManager,
+  CinemaPunchStyle,
+  getHeroCinemaPalette,
+  isFistStyleAttack,
+  shouldSpawnLightningTrail,
+} from './cinemaAttackVfx';
+import {
+  CinematicUltimateBannerState,
+  evaluateUltimateCinematicFrame,
+  getCinematicCueTimes,
+  getCinematicDefaultDuration,
+  isCinematicHeroEnabled,
+  resolveHeroCinematicStyle,
+  UltimateCinematicSession,
+  UltimateCinematicStyle,
+} from './ultimateCinematic';
+import { buildBatch1PropRig, updateBatch1PropRig } from './batch1UltimateProps';
+import { buildBatch2PropRig, updateBatch2PropRig } from './batch2UltimateProps';
+import { buildBatch3PropRig, updateBatch3PropRig } from './batch3UltimateProps';
+import { buildBatch4PropRig, updateBatch4PropRig } from './batch4UltimateProps';
+import { buildBatch5PropRig, updateBatch5PropRig } from './batch5UltimateProps';
+import { buildBatch6PropRig, updateBatch6PropRig } from './batch6UltimateProps';
+import { buildBatch7PropRig, updateBatch7PropRig } from './batch7UltimateProps';
+import { buildBatch8PropRig, updateBatch8PropRig } from './batch8UltimateProps';
+import {
+  animateShadowSoldier,
+  buildShadowArmySquad,
+  disposeShadowSoldierRig,
+  ShadowSoldierRig,
+} from './jinwooShadowArmy';
+import { calculateMatchXpEarned, computeLevelFromXp } from '../utils/leveling';
 
 const MAXWELL_ELEMENT_ORDER: MaxwellElement[] = ['arcane', 'fire', 'lightning', 'frost', 'void'];
 
@@ -100,6 +152,14 @@ export interface CombatEngineCallbacks {
   onFlightChanged?: (flying: boolean) => void;
   onThermalOverloadChanged?: (active: boolean) => void;
   onElementChanged?: (element: MaxwellElement) => void;
+  onSkinChanged?: (skinId: string, skinName: string) => void;
+  onKillScorePopup?: (popup: KillScorePopupData) => void;
+  onAbilityUsed?: (countDelta: number) => void;
+  onDamageDealt?: (amount: number) => void;
+  onTrainingEvent?: (event: 'shielded_hit' | 'world_repaired') => void;
+  onUltimateCinematicChanged?: (state: CinematicUltimateBannerState | null) => void;
+  onDualUltimateClashChanged?: (state: DualUltimateClashHudState | null) => void;
+  onDuelOpponentChanged?: (status: DuelOpponentStatus | null) => void;
 }
 
 export class CombatEngine {
@@ -140,8 +200,10 @@ export class CombatEngine {
   public shotsHit: number = 0;
   public powerUpsCollected: number = 0;
   public abilitiesUsed: number = 0;
+  private lastReportedAbilitiesUsed: number = 0;
   public matchStartTime: number = Date.now();
   private killIdCounter: number = 0;
+  private startingXp: number = 0;
   public kiEnergy: number = 100;
   public isKiCharging: boolean = false;
   public currentMagicElement: MaxwellElement = 'arcane';
@@ -152,6 +214,7 @@ export class CombatEngine {
   public activeWeaponIndex: number = 0;
   private weaponMesh: THREE.Group | null = null;
   private muzzleFlashLight: THREE.PointLight | null = null;
+  private ultimateActionLight: THREE.PointLight | null = null;
   private lastFireTime: number = 0;
   private reloadEndTime: number = 0;
 
@@ -176,6 +239,10 @@ export class CombatEngine {
   private thermalRightCore: THREE.Mesh | null = null;
   private thermalImpactLight: THREE.PointLight | null = null;
   private snappedFloraIds: Set<string> = new Set();
+  private fartPropulsionTimer: number = 0;
+  private fartPuffAccum: number = 0;
+  private landingDip: number = 0;
+  private fartClouds: Array<{ mesh: THREE.Group; vel: THREE.Vector3; life: number; maxLife: number }> = [];
 
   // Recoil & Sway
   private recoilPitch: number = 0;
@@ -198,7 +265,10 @@ export class CombatEngine {
     pos: THREE.Vector3;
     rotY: number;
     health: number;
+    maxHealth: number;
     armor: number;
+    ultCharge: number;
+    ultWindowTimer: number;
     mesh: THREE.Group;
     target: THREE.Vector3 | null;
     state: 'patrol' | 'hunt' | 'attack';
@@ -213,13 +283,39 @@ export class CombatEngine {
     castAnimTimer: number;
   }> = [];
 
-  // Bullets, Witch Elemental Spells & Visual FX
+  // Bullets, Homing Cinema Punches, Witch Elemental Spells & Visual FX
   private bulletTracers: Array<{
     line: THREE.Object3D;
     origin: THREE.Vector3;
     direction: THREE.Vector3;
     distance: number;
     progress: number;
+    speed?: number;
+    isBotAttack?: boolean;
+    attackerName?: string;
+    weaponName?: string;
+    damageKind?: 'normal' | 'skill' | 'ultimate' | 'clash_win';
+    targetBotId?: string;
+    targetLockPos?: THREE.Vector3;
+    evadeRadius?: number;
+    homingActive?: boolean;
+    homingBroken?: boolean;
+    pendingDamage?: number;
+    isHeadshot?: boolean;
+    saitamaTier?: number;
+    applyFrost?: boolean;
+    applyVoidHeal?: boolean;
+    mistAccum?: number;
+    mistColor?: string;
+    smokeColor?: string;
+    waveColor?: string;
+    secondaryColor?: string;
+    lightningTrail?: boolean;
+    lightningColor?: string;
+    spinBullet?: boolean;
+    cinemaScale?: number;
+    age?: number;
+    maxAge?: number;
   }> = [];
 
   private witchSpells: Array<{
@@ -246,6 +342,7 @@ export class CombatEngine {
   private sunLight: THREE.DirectionalLight | null = null;
   private hemiLight: THREE.HemisphereLight | null = null;
   private worldSimulator: ArcanumDynamicWorldSimulator | null = null;
+  private cinemaMistManager: CinemaMistManager | null = null;
 
   // Third-person Character Avatar & Action Timers
   public isThirdPerson: boolean = true;
@@ -255,6 +352,17 @@ export class CombatEngine {
   private slideDir: THREE.Vector3 = new THREE.Vector3();
   private kickTimer: number = 0;
   private punchAnimTimer: number = 0;
+  private saitamaUltimateFaceTimer: number = 0;
+  private saitamaHitFaceTimer: number = 0;
+  private ultimateCinematic: UltimateCinematicSession | null = null;
+  private activeFlowingAura: FlowingAuraInstance | null = null;
+  private deferredVictoryPending: boolean = false;
+  private shadowArmy: {
+    soldiers: ShadowSoldierRig[];
+    remainingSec: number;
+    durationSec: number;
+    elapsedSec: number;
+  } | null = null;
 
   // Match State
   private gameMode: GameMode;
@@ -263,6 +371,12 @@ export class CombatEngine {
   private matchTimer: number = 300; // 5 minutes
   private killGoal: number = 25;
   private isMatchRunning: boolean = true;
+  private isTraining: boolean = false;
+  private lastTrainingShieldTime: number = 0;
+  private roomCode: string | null = null;
+  private unsubClashNet: (() => void) | null = null;
+  private duelUiAccum: number = 0;
+  private thermalDuelDamageCap: number = 0;
 
   // Input state
   public moveInput = { x: 0, y: 0 };
@@ -286,10 +400,20 @@ export class CombatEngine {
     this.operatorName = operator.name;
     this.weapons = JSON.parse(JSON.stringify(weapons)); // clone
     this.gameMode = mode;
-    this.killGoal = mode === 'duel_1v1' ? 10 : 20;
+    this.isTraining = Boolean(matchConfig?.isTraining);
+    this.startingXp = Math.max(0, Math.floor(Number(matchConfig?.startingXp) || 0));
+    this.killGoal = this.isTraining ? 999 : mode === 'duel_1v1' ? 3 : 20;
+    if (this.gameMode === 'duel_1v1') {
+      this.armor = 0;
+    }
+    this.roomCode = matchConfig?.roomCode || multiplayerClient.getLatestRoom()?.roomCode || null;
     this.settings = settings;
     this.callbacks = callbacks;
     this.clock = new THREE.Clock();
+
+    this.unsubClashNet = multiplayerClient.subscribeClash((ev: ClashNetworkEvent) => {
+      this.handleNetworkClashEvent(ev);
+    });
 
     // 1. Detect Software WebGL
     this.isSoftwareGl = (() => {
@@ -312,7 +436,7 @@ export class CombatEngine {
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.04;
+    this.renderer.toneMappingExposure = 1.15;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && settings.shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -361,7 +485,16 @@ export class CombatEngine {
         this.builtMap.flora,
         this.isSoftwareGl
       );
+      // Enable self-repair for every world/match automatically
+      this.worldSimulator.setSelfRepairMode(true, () => {
+        if (this.isTraining) {
+          this.callbacks.onTrainingEvent?.('world_repaired');
+        }
+      });
     }
+
+    // 6C. Initialize Cinema Mist & Omni-Directional Punch FX Manager
+    this.cinemaMistManager = new CinemaMistManager(this.scene);
 
     // 7. Setup Power-Up Pickups
     this.setupPowerUps();
@@ -399,11 +532,16 @@ export class CombatEngine {
       // Safe fallback if driver blocks eager compile
     }
 
-    // 11. Start Loop
+    // 11. Start Loop & Custom Arena Soundtrack
     this.tick = this.tick.bind(this);
     this.tick();
 
+    soundEngine.setVolumes(settings.masterVolume, settings.sfxVolume, settings.musicVolume);
+    soundEngine.setUltimateVoicesEnabled(settings.ultimateVoices ?? true);
+    soundEngine.setMusicTrackPreference(settings.musicTrack ?? 'auto', map.theme);
+    soundEngine.startMatchMusic(map.theme);
     soundEngine.playAnnouncer('match_start');
+    soundEngine.prefetchHeroVoices(this.operator.id);
   }
 
   private setupLighting() {
@@ -473,6 +611,27 @@ export class CombatEngine {
     this.muzzleFlashLight = new THREE.PointLight('#fef08a', 0, 8);
     this.muzzleFlashLight.position.set(0.24, -0.18, -0.85);
     this.camera.add(this.muzzleFlashLight);
+
+    // Dynamic world light for realistic cinematic ultimate illumination
+    if (!this.ultimateActionLight) {
+      this.ultimateActionLight = new THREE.PointLight('#ffffff', 0, 38, 1.4);
+      this.scene.add(this.ultimateActionLight);
+    }
+  }
+
+  public getSaitamaTerraTier(): 0 | 1 | 2 | 3 | 4 | 5 {
+    if (this.operator.id !== 'saitama') return 0;
+    const id = this.activeSkinOverrideId || this.operator.selectedSkinId || '';
+    if (id.includes('terra5')) return 5;
+    if (id.includes('terra4')) return 4;
+    if (id.includes('terra3')) return 3;
+    if (id.includes('terra2')) return 2;
+    if (id.includes('terra1')) return 1;
+    return 0;
+  }
+
+  public getIsTraining(): boolean {
+    return this.isTraining;
   }
 
   private setupPlayerAvatar() {
@@ -480,9 +639,11 @@ export class CombatEngine {
       this.scene.remove(this.playerMesh);
     }
     const targetSkinId = this.activeSkinOverrideId || this.operator.selectedSkinId;
+    const requested = this.operator.skins.find(s => s.id === targetSkinId);
     const selectedSkin =
-      this.operator.skins.find(s => s.id === targetSkinId) ||
-      this.operator.skins[0];
+      requested && !requested.isLocked
+        ? requested
+        : this.operator.skins.find(s => !s.isLocked) || this.operator.skins[0];
     if (this.operator.id === 'maxwell_shodron') {
       if (selectedSkin.camoPattern === 'maxwell_fire') this.currentMagicElement = 'fire';
       else if (selectedSkin.camoPattern === 'maxwell_lightning') this.currentMagicElement = 'lightning';
@@ -502,25 +663,70 @@ export class CombatEngine {
     if (this.operator.id === 'maxwell_shodron') {
       this.applyMaxwellElementAppearance();
     }
+    this.callbacks.onSkinChanged?.(selectedSkin.id, selectedSkin.name);
   }
 
   public transformNextForm() {
-    if (!this.isMatchRunning || this.operator.skins.length <= 1) return;
-    const currentId = this.activeSkinOverrideId || this.operator.selectedSkinId;
-    const idx = Math.max(0, this.operator.skins.findIndex(s => s.id === currentId));
-    const nextSkin = this.operator.skins[(idx + 1) % this.operator.skins.length];
-    this.activeSkinOverrideId = nextSkin.id;
-    this.abilitiesUsed += 1;
-    this.armor = Math.min(100, this.armor + 30);
-    this.speedBoostTimer = Math.max(this.speedBoostTimer, 3.2);
-    this.screenShake = Math.max(this.screenShake, 0.75);
+    if (!this.isMatchRunning) return;
+    // Mid-match transformations are disabled — players stay in their equipped pre-match form/skin.
+    this.callbacks.onPowerUpActive('TRANSFORMATIONS LOCKED IN-MATCH — EQUIP IN OPERATORS!', 2.2);
+  }
+
+  private triggerFlowingAura(camoPattern: string, auraHex?: string, duration = 5.0) {
+    if (this.activeFlowingAura) {
+      disposeFlowingAura(this.activeFlowingAura);
+      this.activeFlowingAura = null;
+    }
+    if (!this.playerMesh) return;
+    const palette = resolveAuraPalette(camoPattern, auraHex);
+    const aura = createFlowingAura(palette, duration);
+    this.playerMesh.add(aura.group);
+    this.activeFlowingAura = aura;
+  }
+
+  private transformJaisIntoPower(skinId: string, powerLabel: string, accentHex: string) {
+    if (this.operator.id !== 'silvester_jais') return;
+    // Keep pre-match skin locked; trigger ability aura, sigil, and voice FX only
     soundEngine.playFormTransform();
-    this.setupPlayerAvatar();
+    soundEngine.playHeroTransformVoice(this.operator.id);
+    this.triggerFlowingAura(skinId, accentHex, 5.0);
+    this.screenShake = Math.max(this.screenShake, 0.55);
     const groundY = this.worldSimulator ? this.worldSimulator.getGroundHeightAt(this.playerPos.x, this.playerPos.z) : 0;
-    const ringHex = nextSkin.auraColor || nextSkin.visorColor || '#fde047';
-    this.spawnSigilRing(new THREE.Vector3(this.playerPos.x, groundY + 0.35, this.playerPos.z), ringHex, 12, 460);
-    this.callbacks.onHealthChanged(Math.round(this.health), Math.round(this.armor));
-    this.callbacks.onPowerUpActive(`FORM AWAKENED: ${nextSkin.name.toUpperCase()}!`, 2.6);
+    this.spawnSigilRing(new THREE.Vector3(this.playerPos.x, groundY + 0.3, this.playerPos.z), accentHex, 14, 460);
+    this.callbacks.onPowerUpActive(`POWER ACTIVE: ${powerLabel.toUpperCase()}!`, 2.6);
+  }
+
+  private tryPlayHeroUltimateCinematic(cfg: {
+    title: string;
+    subtitle: string;
+    accentColor: string;
+    secondaryColor: string;
+    regenColor?: string;
+    voiceKey?: string;
+    tier?: number;
+    useFist?: boolean;
+    style?: UltimateCinematicStyle;
+    duration?: number;
+    aimDir?: THREE.Vector3;
+  }): boolean {
+    if (!this.isMatchRunning || this.ultimateCinematic?.active) return false;
+    if (this.tryTriggerDuelClashOnUlt(cfg.accentColor)) return true;
+    // Hard Batch 1 allowlist: all 32 unfinished heroes run clean instant attacks (never Saitama's clone)
+    if (!isCinematicHeroEnabled(this.operator.id)) return false;
+    this.startUltimateCinematic({
+      title: cfg.title,
+      subtitle: cfg.subtitle,
+      accentColor: cfg.accentColor,
+      secondaryColor: cfg.secondaryColor,
+      regenColor: cfg.regenColor || '#34d399',
+      voiceKey: cfg.voiceKey || 'super',
+      tier: cfg.tier ?? 0,
+      useFist: cfg.useFist ?? isFistStyleAttack(this.operator.id, this.getCurrentWeapon()),
+      style: cfg.style,
+      duration: cfg.duration,
+      aimDir: cfg.aimDir,
+    });
+    return true;
   }
 
   private applyMaxwellElementAppearance() {
@@ -589,6 +795,8 @@ export class CombatEngine {
       this.sunLight.castShadow = next.shadows;
     }
     soundEngine.setVolumes(next.masterVolume, next.sfxVolume, next.musicVolume);
+    soundEngine.setUltimateVoicesEnabled(next.ultimateVoices ?? true);
+    soundEngine.setMusicTrackPreference(next.musicTrack ?? 'auto', this.activeMap.theme);
     if (!this.isADS) {
       const customFov = THREE.MathUtils.clamp(next.cameraFov ?? 54, 40, 95);
       this.camera.fov = this.isThirdPerson ? customFov : Math.max(customFov, 68);
@@ -620,10 +828,18 @@ export class CombatEngine {
 
   private setupPowerUps() {
     this.activeMap.powerUpSpawns.forEach((spawn, idx) => {
+      const groundY = this.worldSimulator
+        ? this.worldSimulator.getGroundHeightAt(spawn.position[0], spawn.position[2])
+        : 0;
+      const worldPos: [number, number, number] = [
+        spawn.position[0],
+        spawn.position[1] + groundY,
+        spawn.position[2],
+      ];
       const pUp: PowerUpInstance = {
         id: `powerup_${idx}`,
         type: spawn.type,
-        position: spawn.position,
+        position: worldPos,
         name: spawn.type.replace('_', ' ').toUpperCase(),
         duration: spawn.type === 'quad_damage' || spawn.type === 'speed' ? 15 : 0,
         color: spawn.type === 'quad_damage' ? '#a855f7' :
@@ -640,7 +856,7 @@ export class CombatEngine {
       };
 
       const mesh = createPowerUpMesh(pUp.type, pUp.color);
-      mesh.position.set(pUp.position[0], pUp.position[1], pUp.position[2]);
+      mesh.position.set(worldPos[0], worldPos[1], worldPos[2]);
       this.scene.add(mesh);
 
       this.powerUps.push(pUp);
@@ -681,8 +897,11 @@ export class CombatEngine {
         team: isDuel ? 'red' : i % 2 === 0 ? 'red' : 'blue',
         pos: spawn.clone(),
         rotY: Math.random() * Math.PI * 2,
-        health: isWitches ? 120 : 100,
-        armor: isWitches ? 30 : 25,
+        health: isDuel ? 100 : isWitches ? 120 : 100,
+        maxHealth: isDuel ? 100 : isWitches ? 120 : 100,
+        armor: isDuel ? 0 : isWitches ? 30 : 25,
+        ultCharge: isDuel ? 50 : 0,
+        ultWindowTimer: 0,
         mesh: botMesh,
         target: null,
         state: 'patrol',
@@ -697,10 +916,19 @@ export class CombatEngine {
         castAnimTimer: 0,
       });
     }
+    this.emitDuelOpponentStatus();
   }
 
   public getCurrentWeapon(): WeaponData {
     return this.weapons[this.activeWeaponIndex];
+  }
+
+  public getMatchTimeRemaining(): number {
+    return Math.max(0, Math.ceil(this.matchTimer));
+  }
+
+  public getKillGoal(): number {
+    return this.killGoal;
   }
 
   public switchWeapon(index?: number) {
@@ -750,22 +978,40 @@ export class CombatEngine {
   }
 
   public jump() {
+    const isMoon = this.activeMap.theme === 'the_moon';
     if (this.isFlying) {
-      this.playerVelocity.y = 7.2;
+      this.playerVelocity.y = isMoon ? 8.6 : 7.2;
       this.isGrounded = false;
+      if (this.operator.id === 'saitama') {
+        this.spawnSeriousFartCloud(false);
+      }
       return;
     }
     if (this.isGrounded) {
-      this.playerVelocity.y = 7.8;
+      this.playerVelocity.y = isMoon ? 9.4 : 7.8;
       this.isGrounded = false;
       this.slideTimer = 0;
-      this.worldSimulator?.spawnFootstepDust(this.playerPos, 1.1);
+      this.worldSimulator?.spawnFootstepDust(this.playerPos, isMoon ? 1.5 : 1.1);
     }
   }
 
   public triggerSlide() {
     if (!this.isMatchRunning || this.slideTimer > 0.1) return;
     if (this.isFlying) {
+      if (this.operator.id === 'saitama') {
+        // Mid-flight Serious Fart Turbo Boost!
+        const forward = new THREE.Vector3();
+        this.camera.getWorldDirection(forward);
+        if (forward.lengthSq() < 1e-4) forward.set(0, 0, -1);
+        forward.normalize();
+        this.superDashDir.copy(forward);
+        this.superDashTimer = 0.34;
+        this.fartPropulsionTimer = Math.max(this.fartPropulsionTimer, 0.9);
+        this.screenShake = Math.max(this.screenShake, 0.45);
+        soundEngine.playSeriousFartPropulsion(true);
+        this.spawnSeriousFartCloud(true);
+        return;
+      }
       this.playerVelocity.y = -6.5;
       return;
     }
@@ -792,7 +1038,8 @@ export class CombatEngine {
   public triggerKick() {
     if (!this.isMatchRunning || this.kickTimer > 0.15) return;
     this.kickTimer = 0.38;
-    this.screenShake = Math.max(this.screenShake, 0.55);
+    const saitamaTier = this.getSaitamaTerraTier();
+    this.screenShake = Math.max(this.screenShake, 0.55 + saitamaTier * 0.08);
     if (this.operator.id === 'dre_titan') {
       soundEngine.playDreBass(false);
     } else if (this.operator.id === 'zenitsu_agatsuma') {
@@ -801,6 +1048,10 @@ export class CombatEngine {
       soundEngine.playTanjiroBreath(true);
     } else if (this.operator.id === 'muzan_kibutsuji') {
       soundEngine.playMuzanBlood(false);
+    } else if (this.operator.id === 'rimuru_tempest') {
+      soundEngine.playRimuruMegiddoZap(0);
+    } else if (this.operator.id === 'sung_jinwoo') {
+      soundEngine.playJinwooShadowSlash(0);
     } else {
       soundEngine.playGunshot(
         this.operator.id === 'superman' || this.operator.id === 'shazam_champion'
@@ -815,12 +1066,43 @@ export class CombatEngine {
     const forward = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
     const strikeOrigin = this.playerPos.clone().addScaledVector(forward, 2.2);
 
-    // Medium kinetic shockwave + cone foliage whip
+    // Medium kinetic shockwave + cone foliage whip + Cinema impact burst
     this.worldSimulator?.onHeavyPunchThrown(
       strikeOrigin,
-      forward.clone().multiplyScalar(82),
-      2.8
+      forward.clone().multiplyScalar(82 * (1 + saitamaTier * 0.22)),
+      2.8 * (1 + saitamaTier * 0.2)
     );
+    if (this.settings.cinemaPunchVfx !== false) {
+      const kickPalette = getHeroCinemaPalette(
+        this.operator.id,
+        this.getCurrentWeapon(),
+        saitamaTier,
+        this.quadDamageTimer > 0
+      );
+      const kickStyle: CinemaPunchStyle = this.settings.cinemaPunchStyle ?? 'realistic_3d';
+      const kickUseMist = kickStyle === 'cinema_mist' || kickStyle === 'both';
+      const kickUseRealistic = kickStyle === 'realistic_3d' || kickStyle === 'both';
+      this.cinemaMistManager?.spawnImpactBurst(
+        strikeOrigin.clone().setY(this.playerPos.y - 0.5),
+        kickPalette.waveColor,
+        kickPalette.mistColor,
+        (this.settings.cinemaPunchScale ?? 1.25) * 1.15,
+        true,
+        {
+          useMist: kickUseMist,
+          useShards: kickUseRealistic,
+          useLightning: kickUseRealistic && shouldSpawnLightningTrail(this.operator.id, this.getCurrentWeapon().type, this.quadDamageTimer > 0),
+          secondaryColor: kickPalette.secondaryWaveColor,
+        }
+      );
+      if (this.operator.id === 'saitama') {
+        this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 12), {
+          strikeCount: 6,
+          radius: 4.5,
+          useFists: true,
+        });
+      }
+    }
 
     const quadMult = this.quadDamageTimer > 0 ? 4 : 1;
     const strongHeroSet = new Set([
@@ -832,19 +1114,32 @@ export class CombatEngine {
       'satoru_gojo', 'yuji_itadori', 'garou_opm', 'anos_voldigoad', 'itachi_uchiha', 'sasuke_uchiha',
     ]);
     const isStrongHero = strongHeroSet.has(this.operator.id);
-    const kickDamage = (this.operator.id === 'silvester_jais' || this.operator.id === 'anos_voldigoad' ? 220 : isStrongHero ? 155 : 75) * quadMult;
+    const saitamaKickMult =
+      this.operator.id === 'saitama' ? [1.0, 1.4, 1.8, 2.3, 2.9, 3.6][saitamaTier] : 1;
+    const kickDamage = Math.round(
+      (this.operator.id === 'silvester_jais' || this.operator.id === 'anos_voldigoad'
+        ? 220
+        : isStrongHero
+        ? 155
+        : 75) *
+        quadMult *
+        saitamaKickMult
+    );
 
+    const kickRange = this.operator.id === 'saitama' ? 5.6 + saitamaTier * 0.5 : 4.8;
     for (const bot of this.bots) {
       if (!bot.isAlive) continue;
       const toBot = bot.pos.clone().sub(this.playerPos);
       toBot.y = 0;
       const dist = toBot.length();
-      if (dist < 4.8 && (dist < 1.2 || forward.dot(toBot.normalize()) > 0.35)) {
-        this.damageBot(bot, kickDamage, false);
-        this.totalDamage += kickDamage;
+      if (dist < kickRange && (dist < 1.2 || forward.dot(toBot.normalize()) > 0.35)) {
+        bot.pos.addScaledVector(forward, this.operator.id === 'saitama' ? 3.2 + saitamaTier * 0.6 : 1.4);
+        bot.pos.y += this.operator.id === 'saitama' ? 1.8 : 0.6;
+        const applied = this.damageBot(bot, kickDamage, false, 'skill');
+        this.totalDamage += applied;
         this.shotsHit += 1;
         soundEngine.playHitmarker(false);
-        this.callbacks.onHitmarker(false, kickDamage);
+        this.callbacks.onHitmarker(false, applied);
       }
     }
   }
@@ -853,7 +1148,97 @@ export class CombatEngine {
     this.isCrouched = !this.isCrouched;
   }
 
-  // Shoot weapon action
+  private getEffectiveAimRay(spread: number): THREE.Ray {
+    const screenCoord = new THREE.Vector2(
+      (Math.random() - 0.5) * spread * 2,
+      (Math.random() - 0.5) * spread * 2
+    );
+
+    if (this.isThirdPerson && (this.settings.cameraPitchOffset ?? 0) < -18) {
+      // Overhead / "From Up" / "Sky View": shoot forward along player facing rather than downward into ground
+      const aimPitch = THREE.MathUtils.clamp(this.playerPitch * 0.25, -0.35, 0.35);
+      const dir = new THREE.Vector3(
+        -Math.sin(this.playerYaw) * Math.cos(aimPitch),
+        Math.sin(aimPitch),
+        -Math.cos(this.playerYaw) * Math.cos(aimPitch)
+      );
+      dir.x += screenCoord.x * 0.45;
+      dir.y += screenCoord.y * 0.35;
+      dir.normalize();
+      const origin = this.playerPos.clone().add(new THREE.Vector3(0, -0.15, 0));
+      return new THREE.Ray(origin, dir);
+    }
+
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(screenCoord, this.camera);
+    if (this.isThirdPerson) {
+      const camToPlayer = this.camera.position.distanceTo(this.playerPos);
+      raycaster.ray.origin.addScaledVector(raycaster.ray.direction, Math.max(0.5, camToPlayer * 0.82));
+    }
+    return raycaster.ray;
+  }
+
+  private findOmniClipTargetCenter(forward: THREE.Vector3, maxRange: number = 28): THREE.Vector3 {
+    let bestBot: typeof this.bots[0] | null = null;
+    let bestScore = Infinity;
+    for (const bot of this.bots) {
+      if (!bot.isAlive) continue;
+      const toBot = bot.pos.clone().sub(this.playerPos);
+      const dist = toBot.length();
+      if (dist > maxRange) continue;
+      const ang = dist > 0.1 ? forward.angleTo(toBot.normalize()) : 0;
+      if (ang > 1.05 && dist > 6) continue;
+      const score = ang * 18 + dist * 0.35;
+      if (score < bestScore) {
+        bestScore = score;
+        bestBot = bot;
+      }
+    }
+    if (bestBot) {
+      return bestBot.pos.clone();
+    }
+    const fallback = this.playerPos.clone().addScaledVector(forward, 8.5);
+    const groundY = this.worldSimulator ? this.worldSimulator.getGroundHeightAt(fallback.x, fallback.z) : 0;
+    fallback.y = Math.max(groundY + 0.4, fallback.y - 0.6);
+    return fallback;
+  }
+
+  private triggerHeroOmniClip(
+    targetCenter: THREE.Vector3,
+    options: {
+      strikeCount?: number;
+      radius?: number;
+      isSerious?: boolean;
+      useFists?: boolean;
+      customWaveColor?: string;
+      customFistColor?: string;
+    } = {}
+  ) {
+    if (!this.cinemaMistManager || this.settings.cinemaPunchVfx === false) return;
+    const cur = this.getCurrentWeapon();
+    const tier = this.getSaitamaTerraTier();
+    let palette = getHeroCinemaPalette(this.operator.id, cur, tier, this.quadDamageTimer > 0);
+    if (options.customWaveColor || options.customFistColor) {
+      palette = {
+        ...palette,
+        fistColor: options.customFistColor || palette.fistColor,
+        waveColor: options.customWaveColor || palette.waveColor,
+        mistColor: options.customWaveColor || palette.mistColor,
+      };
+    }
+    this.cinemaMistManager.spawnOmniDirectionalStrikeClip(targetCenter, palette, {
+      operatorId: this.operator.id,
+      weapon: cur,
+      strikeCount: options.strikeCount ?? 10,
+      radius: options.radius ?? 5.6,
+      userScale: this.settings.cinemaPunchScale ?? 1.25,
+      isSerious: options.isSerious ?? false,
+      useFists: options.useFists,
+      style: this.settings.cinemaPunchStyle ?? 'realistic_3d',
+    });
+  }
+
+  // Shoot weapon action (78% homing lock-on with 2m slide/move evade + Cinema Edition 3D punches)
   private shoot() {
     const cur = this.getCurrentWeapon();
     if (this.isReloading) return;
@@ -864,9 +1249,11 @@ export class CombatEngine {
     }
 
     const now = this.clock.getElapsedTime();
+    const saitamaTier = this.getSaitamaTerraTier();
     const isLightningMaxwell =
       this.operator.id === 'maxwell_shodron' && this.currentMagicElement === 'lightning';
-    const effectiveFireRate = cur.fireRate * (isLightningMaxwell ? 1.35 : 1.0);
+    const effectiveFireRate =
+      cur.fireRate * (isLightningMaxwell ? 1.35 : 1.0) * (1 + saitamaTier * 0.14);
     if (now - this.lastFireTime < 1 / effectiveFireRate) return;
 
     this.lastFireTime = now;
@@ -897,30 +1284,17 @@ export class CombatEngine {
       this.weaponMesh.rotation.x = 0.12;
     }
 
-    // Raycast bullet calculation from camera through reticle, starting clear of third-person camera backplane
-    const raycaster = new THREE.Raycaster();
     const spread = cur.spread * (this.isADS ? 0.2 : 1.0);
-    const screenCoord = new THREE.Vector2(
-      (Math.random() - 0.5) * spread * 2,
-      (Math.random() - 0.5) * spread * 2
-    );
-
-    raycaster.setFromCamera(screenCoord, this.camera);
-    if (this.isThirdPerson) {
-      // Advance origin to just ahead of player shoulder so third-person camera never hits behind character
-      const camToPlayer = this.camera.position.distanceTo(this.playerPos);
-      raycaster.ray.origin.addScaledVector(raycaster.ray.direction, Math.max(0.5, camToPlayer * 0.82));
-    }
+    const ray = this.getEffectiveAimRay(spread);
 
     const tracerStart = this.isThirdPerson
-      ? this.playerPos.clone().addScaledVector(raycaster.ray.direction, 0.7).setY(this.playerPos.y - 0.25)
-      : raycaster.ray.origin.clone();
+      ? this.playerPos.clone().addScaledVector(ray.direction, 0.75).setY(this.playerPos.y - 0.22)
+      : ray.origin.clone();
 
-    // MidAirLayer.ProjectileCollision: Check nearest obstacle wall hit along ray
+    // Check nearest obstacle wall hit along ray
     let obstacleHitDist = 75;
     let obstacleHitPoint: THREE.Vector3 | null = null;
     if (this.builtMap) {
-      const ray = raycaster.ray;
       const obsHit = new THREE.Vector3();
       for (const obs of this.builtMap.obstacles) {
         if (ray.intersectBox(obs.box, obsHit)) {
@@ -933,80 +1307,144 @@ export class CombatEngine {
       }
     }
 
-    // Check hit against bots (respecting obstacle occlusion)
-    let hitSomething = false;
     const botTargets = this.bots.filter(b => b.isAlive);
     const damageMultiplier = this.quadDamageTimer > 0 ? 4 : 1;
 
+    // 1. Direct reticle hit check
+    let lockedBot: typeof this.bots[0] | null = null;
+    let lockPoint: THREE.Vector3 | null = null;
+    let directRayHit = false;
+
     for (const bot of botTargets) {
       const botBox = new THREE.Box3().setFromObject(bot.mesh);
-      // Slightly expand box for responsive hit detection
-      botBox.expandByScalar(0.2);
-
+      botBox.expandByScalar(0.26);
       const intersectionPoint = new THREE.Vector3();
-      const ray = raycaster.ray;
-
       if (ray.intersectBox(botBox, intersectionPoint)) {
         const dist = ray.origin.distanceTo(intersectionPoint);
-        if (dist > obstacleHitDist + 0.15) {
-          continue; // Occluded behind arena cover
+        if (dist <= obstacleHitDist + 0.15) {
+          lockedBot = bot;
+          lockPoint = intersectionPoint;
+          directRayHit = true;
+          break;
         }
-        hitSomething = true;
-        this.shotsHit += 1;
-        const isHeadshot = intersectionPoint.y > (bot.pos.y + 1.45);
-        if (isHeadshot) this.headshots += 1;
-        const elementDmgMult =
-          this.operator.id === 'maxwell_shodron'
-            ? this.currentMagicElement === 'void'
-              ? 1.45
-              : this.currentMagicElement === 'fire'
-              ? 1.35
-              : 1.0
-            : 1.0;
-        const baseDmg = cur.damage * (isHeadshot ? 1.75 : 1.0) * elementDmgMult;
-        const finalDmg = Math.round(baseDmg * damageMultiplier);
-        this.totalDamage += finalDmg;
-
-        if (this.operator.id === 'maxwell_shodron') {
-          if (this.currentMagicElement === 'frost') {
-            bot.frozenTimer = Math.max(bot.frozenTimer, 1.4);
-          } else if (this.currentMagicElement === 'void' && this.health < 100) {
-            this.health = Math.min(100, this.health + 8);
-            this.callbacks.onHealthChanged(this.health, this.armor);
-          }
-        }
-
-        // Apply damage to bot
-        this.damageBot(bot, finalDmg, isHeadshot);
-
-        // Hitmarker notification
-        soundEngine.playHitmarker(isHeadshot);
-        this.callbacks.onHitmarker(isHeadshot, finalDmg);
-
-        // Spawn bullet tracer to hit point
-        this.createBulletTracer(tracerStart, intersectionPoint);
-        break;
       }
     }
 
-    if (!hitSomething) {
-      if (obstacleHitPoint) {
-        this.createBulletTracer(tracerStart, obstacleHitPoint);
-        this.worldSimulator?.spawnFootstepDust(obstacleHitPoint, 0.9);
-      } else {
-        // Trace ray out 75m into distance
-        const endPoint = raycaster.ray.origin.clone().add(raycaster.ray.direction.clone().multiplyScalar(75));
-        this.createBulletTracer(tracerStart, endPoint);
+    // 2. Generous 78% homing target acquisition inside 32-degree forward attack cone
+    const trackingChance = THREE.MathUtils.clamp((this.settings.attackTrackingChance ?? 78) / 100, 0, 1);
+    const evadeDist = THREE.MathUtils.clamp(this.settings.dodgeEvadeDistance ?? 2.0, 0.6, 5.0);
+
+    if (!lockedBot && trackingChance > 0) {
+      let bestCandidate: typeof this.bots[0] | null = null;
+      let bestScore = Infinity;
+      for (const bot of botTargets) {
+        const center = bot.pos.clone().add(new THREE.Vector3(0, 1.05, 0));
+        const toBot = center.clone().sub(ray.origin);
+        const dist = toBot.length();
+        if (dist > 64) continue;
+        const dirToBot = toBot.clone().normalize();
+        const angle = ray.direction.angleTo(dirToBot);
+        if (angle > 0.56 && dist > 6.0) continue; // ~32 deg cone or close melee proximity
+        if (dist > obstacleHitDist + 1.5 && dist > 6.5) continue;
+
+        const score = angle * 18 + dist * 0.04;
+        if (score < bestScore) {
+          bestScore = score;
+          bestCandidate = bot;
+        }
+      }
+
+      if (bestCandidate && Math.random() < trackingChance) {
+        lockedBot = bestCandidate;
+        lockPoint = bestCandidate.pos.clone().add(new THREE.Vector3(0, 1.08, 0));
       }
     }
 
-    // Trigger ON_HEAVY_PUNCH_IMPACT environmental physics for punches, Ki blasts, and heavy ballistics
+    if (lockedBot && lockPoint) {
+      const isHeadshot = directRayHit
+        ? lockPoint.y > lockedBot.pos.y + 1.42
+        : Math.random() < 0.24;
+      if (isHeadshot) this.headshots += 1;
+
+      const elementDmgMult =
+        this.operator.id === 'maxwell_shodron'
+          ? this.currentMagicElement === 'void'
+            ? 1.45
+            : this.currentMagicElement === 'fire'
+            ? 1.35
+            : 1.0
+          : 1.0;
+      const saitamaTierMult =
+        this.operator.id === 'saitama' ? [1.2, 1.6, 2.2, 3.0, 4.2, 6.0][saitamaTier] : 1.0;
+      const baseDmg = cur.damage * (isHeadshot ? 1.75 : 1.0) * elementDmgMult * saitamaTierMult;
+      const finalDmg = Math.round(baseDmg * damageMultiplier);
+
+      // Nimble AI enemies occasionally attempt a quick 2.25m sidestep so evade counterplay is visible
+      if (!directRayHit && lockedBot.frozenTimer <= 0 && Math.random() < 0.16) {
+        const toPlayer = this.playerPos.clone().sub(lockedBot.pos).setY(0).normalize();
+        const sidestep = new THREE.Vector3(-toPlayer.z, 0, toPlayer.x).multiplyScalar(
+          Math.random() < 0.5 ? 2.25 : -2.25
+        );
+        lockedBot.pos.add(sidestep);
+      }
+
+      const isFist = isFistStyleAttack(this.operator.id, cur);
+      const projSpeed =
+        this.operator.id === 'saitama'
+          ? 52 + saitamaTier * 6
+          : isFist
+          ? 54
+          : 78;
+
+      this.createBulletTracer(tracerStart, lockPoint, {
+        targetBotId: lockedBot.id,
+        targetLockPos: lockedBot.pos.clone(),
+        evadeRadius: evadeDist,
+        homingActive: true,
+        pendingDamage: finalDmg,
+        damageKind: 'normal',
+        isHeadshot,
+        saitamaTier,
+        applyFrost: this.operator.id === 'maxwell_shodron' && this.currentMagicElement === 'frost',
+        applyVoidHeal: this.operator.id === 'maxwell_shodron' && this.currentMagicElement === 'void',
+        speed: projSpeed,
+      });
+
+      // Saitama Cinema Multi-Angle Flank Punches on rapid/heavy strikes
+      if (
+        this.operator.id === 'saitama' &&
+        (cur.id === 'saitama_consecutive' ||
+          cur.id === 'saitama_afterimage' ||
+          cur.id === 'saitama_serious' ||
+          this.shotsFired % 3 === 0)
+      ) {
+        if (cur.id === 'saitama_serious' || saitamaTier >= 4) {
+          this.saitamaUltimateFaceTimer = Math.max(this.saitamaUltimateFaceTimer, 2.2);
+        }
+        this.triggerHeroOmniClip(lockedBot.pos.clone(), {
+          strikeCount: cur.id === 'saitama_serious' ? 10 : 6,
+          radius: cur.id === 'saitama_serious' ? 6.2 : 4.2,
+          isSerious: cur.id === 'saitama_serious' || saitamaTier >= 4,
+          useFists: true,
+        });
+      }
+    } else {
+      const endPoint =
+        obstacleHitPoint ||
+        ray.origin.clone().add(ray.direction.clone().multiplyScalar(75));
+      this.createBulletTracer(tracerStart, endPoint, {
+        speed: isFistStyleAttack(this.operator.id, cur) ? 58 : 96,
+      });
+    }
+
+    // Trigger environmental physics for punches, Ki blasts, and heavy ballistics
     if (this.worldSimulator) {
-      const strikeDir = raycaster.ray.direction.clone().normalize();
+      const strikeDir = ray.direction.clone().normalize();
       const strikeOrigin = this.playerPos.clone().addScaledVector(strikeDir, 3.2);
-      const quadMult = this.quadDamageTimer > 0 ? 1.45 : 1.0;
+      const quadMult = (this.quadDamageTimer > 0 ? 1.45 : 1.0) * (1 + saitamaTier * 0.25);
 
       if (cur.id === 'saitama_serious') {
+        this.saitamaUltimateFaceTimer = Math.max(this.saitamaUltimateFaceTimer, 2.2);
         this.worldSimulator.onHeavyPunchThrown(
           strikeOrigin,
           strikeDir.clone().multiplyScalar(125 * quadMult),
@@ -1092,27 +1530,178 @@ export class CombatEngine {
     }
   }
 
-  private createBulletTracer(origin: THREE.Vector3, target: THREE.Vector3) {
-    const dir = target.clone().sub(origin).normalize();
-    const dist = origin.distanceTo(target);
+  private createBulletTracer(
+    origin: THREE.Vector3,
+    target: THREE.Vector3,
+    trackingOpts?: {
+      isBotAttack?: boolean;
+      attackerName?: string;
+      weaponName?: string;
+      damageKind?: 'normal' | 'skill' | 'ultimate' | 'clash_win';
+      targetBotId?: string;
+      targetLockPos?: THREE.Vector3;
+      evadeRadius?: number;
+      homingActive?: boolean;
+      pendingDamage?: number;
+      isHeadshot?: boolean;
+      saitamaTier?: number;
+      applyFrost?: boolean;
+      applyVoidHeal?: boolean;
+      speed?: number;
+    }
+  ) {
+    const dir = target.clone().sub(origin);
+    const dist = Math.max(0.5, dir.length());
+    dir.normalize();
     const cur = this.getCurrentWeapon();
+    const saitamaTier = trackingOpts?.saitamaTier ?? this.getSaitamaTerraTier();
+    const cinemaEnabled = this.settings.cinemaPunchVfx !== false;
+    const cinemaStyle: CinemaPunchStyle = this.settings.cinemaPunchStyle ?? 'realistic_3d';
+    const useMist = cinemaEnabled && (cinemaStyle === 'cinema_mist' || cinemaStyle === 'both');
+    const useRealistic = cinemaEnabled && (cinemaStyle === 'realistic_3d' || cinemaStyle === 'both');
+    const cinemaScale = THREE.MathUtils.clamp(this.settings.cinemaPunchScale ?? 1.25, 0.65, 2.2);
+    const palette = getHeroCinemaPalette(this.operator.id, cur, saitamaTier, this.quadDamageTimer > 0);
+    const hasLightningTrail = !trackingOpts?.isBotAttack && shouldSpawnLightningTrail(this.operator.id, cur.type, this.quadDamageTimer > 0);
+    let isSpinBullet = false;
 
     let projectileObj: THREE.Object3D;
 
-    if (cur.type === 'fist') {
-      // Atmospheric pressure kinetic shockwave ring
-      const ringGeo = new THREE.RingGeometry(0.25, 0.65, 16);
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: this.quadDamageTimer > 0 ? '#c084fc' : cur.colorScheme.glow || '#f59e0b',
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.85,
+    if (trackingOpts?.isBotAttack) {
+      // Enemy Tracked Cinema Strike Orb + Hit-Wave Collar so players can clearly see & evade it by 2m
+      const botStrike = new THREE.Group();
+      const core = new THREE.Mesh(
+        new THREE.SphereGeometry(0.28, 10, 10),
+        new THREE.MeshBasicMaterial({ color: trackingOpts.homingActive ? '#ef4444' : '#fbbf24' })
+      );
+      botStrike.add(core);
+      if (cinemaEnabled) {
+        attachCinemaHitWaveCollar(
+          botStrike,
+          {
+            fistColor: '#ef4444',
+            cuffColor: '#7f1d1d',
+            waveColor: trackingOpts.homingActive ? '#fb7185' : '#fde047',
+            secondaryWaveColor: '#ffffff',
+            mistColor: '#fecdd3',
+            smokeColor: '#fca5a5',
+            scaleBoost: 1.0,
+          },
+          0.95
+        );
+      }
+      botStrike.position.copy(origin);
+      botStrike.lookAt(target);
+      this.scene.add(botStrike);
+      projectileObj = botStrike;
+    } else if (cinemaEnabled && isFistStyleAttack(this.operator.id, cur)) {
+      // Large sculpted Cinema Edition 3D Fist (Saitama & all fist-style heroes) with Mach cones + hit-wave rings
+      const isSeriousStrike =
+        cur.id === 'saitama_serious' ||
+        cur.id === 'saitama_afterimage' ||
+        cur.id === 'goku_dragon_fist' ||
+        cur.id === 'flash_infinite_mass' ||
+        cur.id === 'luffy_bajrang' ||
+        saitamaTier >= 4;
+      const fistGroup = buildCinemaFistGroup(palette, {
+        userScale: cinemaScale,
+        isSerious: isSeriousStrike,
+        isLeftHand: this.shotsFired % 2 === 1,
+        showVapor: useMist,
       });
-      const mesh = new THREE.Mesh(ringGeo, ringMat);
-      mesh.position.copy(origin);
-      mesh.lookAt(target);
-      this.scene.add(mesh);
-      projectileObj = mesh;
+      fistGroup.position.copy(origin);
+      fistGroup.lookAt(target);
+      this.scene.add(fistGroup);
+      projectileObj = fistGroup;
+    } else if (cur.type === 'fist') {
+      const saitamaTier = this.getSaitamaTerraTier();
+      if (this.operator.id === 'saitama' && saitamaTier >= 1) {
+        // Distinct Terra 1 - Terra 5 Nova punch wave projectiles
+        const wave = new THREE.Group();
+        if (saitamaTier === 1) {
+          // Terra 1: Amber Gravity Fist Wave
+          const orb = new THREE.Mesh(
+            new THREE.SphereGeometry(0.28, 10, 10),
+            new THREE.MeshBasicMaterial({ color: '#fbbf24', transparent: true, opacity: 0.92 })
+          );
+          const ring = new THREE.Mesh(
+            new THREE.RingGeometry(0.35, 0.85, 20),
+            new THREE.MeshBasicMaterial({ color: '#fef08a', side: THREE.DoubleSide, transparent: true, opacity: 0.88 })
+          );
+          wave.add(orb, ring);
+        } else if (saitamaTier === 2) {
+          // Terra 2: Cyan Cosmic Vortex Punch
+          const outer = new THREE.Mesh(
+            new THREE.TorusGeometry(0.68, 0.11, 8, 22),
+            new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.92 })
+          );
+          const inner = new THREE.Mesh(
+            new THREE.RingGeometry(0.22, 0.56, 18),
+            new THREE.MeshBasicMaterial({ color: '#e0f2fe', side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+          );
+          wave.add(outer, inner);
+        } else if (saitamaTier === 3) {
+          // Terra 3: Violet Orbital Shock-Slab
+          const slab = new THREE.Mesh(
+            new THREE.BoxGeometry(1.15, 0.48, 0.35),
+            new THREE.MeshBasicMaterial({ color: '#a855f7', transparent: true, opacity: 0.88 })
+          );
+          const halo = new THREE.Mesh(
+            new THREE.TorusGeometry(0.88, 0.09, 8, 22),
+            new THREE.MeshBasicMaterial({ color: '#e879f9', transparent: true, opacity: 0.92 })
+          );
+          wave.add(slab, halo);
+        } else if (saitamaTier === 4) {
+          // Terra 4: Crimson & Gold Twin Star-Splitter Fist
+          const leftCore = new THREE.Mesh(
+            new THREE.SphereGeometry(0.28, 10, 10),
+            new THREE.MeshBasicMaterial({ color: '#ef4444' })
+          );
+          leftCore.position.x = -0.34;
+          const rightCore = new THREE.Mesh(
+            new THREE.SphereGeometry(0.28, 10, 10),
+            new THREE.MeshBasicMaterial({ color: '#fde047' })
+          );
+          rightCore.position.x = 0.34;
+          const shockRing = new THREE.Mesh(
+            new THREE.TorusGeometry(0.95, 0.1, 8, 24),
+            new THREE.MeshBasicMaterial({ color: '#fb7185', transparent: true, opacity: 0.9 })
+          );
+          wave.add(leftCore, rightCore, shockRing);
+        } else {
+          // Terra 5 Nova: White-Gold Supernova Singularity Punch
+          const novaCore = new THREE.Mesh(
+            new THREE.SphereGeometry(0.42, 12, 12),
+            new THREE.MeshBasicMaterial({ color: '#ffffff' })
+          );
+          const corona = new THREE.Mesh(
+            new THREE.TorusGeometry(1.12, 0.12, 10, 28),
+            new THREE.MeshBasicMaterial({ color: '#fde047', transparent: true, opacity: 0.94 })
+          );
+          const auraRing = new THREE.Mesh(
+            new THREE.RingGeometry(0.55, 1.35, 24),
+            new THREE.MeshBasicMaterial({ color: '#38bdf8', side: THREE.DoubleSide, transparent: true, opacity: 0.75 })
+          );
+          wave.add(novaCore, corona, auraRing);
+        }
+        wave.position.copy(origin);
+        wave.lookAt(target);
+        this.scene.add(wave);
+        projectileObj = wave;
+      } else {
+        // Atmospheric pressure kinetic shockwave ring
+        const ringGeo = new THREE.RingGeometry(0.25, 0.65, 16);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: this.quadDamageTimer > 0 ? '#c084fc' : cur.colorScheme.glow || '#f59e0b',
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.85,
+        });
+        const mesh = new THREE.Mesh(ringGeo, ringMat);
+        mesh.position.copy(origin);
+        mesh.lookAt(target);
+        this.scene.add(mesh);
+        projectileObj = mesh;
+      }
     } else if (cur.type === 'ki_blast') {
       // Glowing Ki energy sphere
       const sphereGeo = new THREE.SphereGeometry(0.32, 12, 12);
@@ -1124,19 +1713,19 @@ export class CombatEngine {
       this.scene.add(mesh);
       projectileObj = mesh;
     } else if (cur.type === 'beam') {
-      // Kamehameha continuous radiant beam
-      const beamGeo = new THREE.CylinderGeometry(0.25, 0.25, Math.min(dist, 12), 12);
-      const beamMat = new THREE.MeshBasicMaterial({
-        color: this.quadDamageTimer > 0 ? '#c084fc' : '#38bdf8',
-        transparent: true,
-        opacity: 0.9,
+      // Volumetric 3D Kamehameha radiant beam aligned strictly along +Z
+      const beamGroup = buildRealistic3DConstructBeam({
+        primaryColor: this.quadDamageTimer > 0 ? '#c084fc' : '#38bdf8',
+        secondaryColor: '#ffffff',
+        length: Math.min(dist, 6.2),
+        radius: 0.24,
+        style: 'heavy_beam',
+        scale: useRealistic ? Math.max(1.0, cinemaScale * 0.9) : 1.0,
       });
-      const mesh = new THREE.Mesh(beamGeo, beamMat);
-      mesh.rotation.x = Math.PI / 2;
-      mesh.position.copy(origin);
-      mesh.lookAt(target);
-      this.scene.add(mesh);
-      projectileObj = mesh;
+      beamGroup.position.copy(origin);
+      beamGroup.lookAt(target);
+      this.scene.add(beamGroup);
+      projectileObj = beamGroup;
     } else if (cur.type === 'kryptonian_strike') {
       // Gold & Crimson Kryptonian Sonic Shockwave Ring
       const ringGeo = new THREE.RingGeometry(0.35, 0.85, 18);
@@ -1286,53 +1875,53 @@ export class CombatEngine {
       this.scene.add(mesh);
       projectileObj = mesh;
     } else if (cur.type === 'speed_lightning' || cur.type === 'lightning_arc') {
-      // High-velocity golden / sky-blue lightning bolt
+      // Volumetric 3D Speed Force / Thunder lightning bolt aligned along +Z
       const boltColor =
         this.operator.id === 'thor_odinson'
           ? '#38bdf8'
           : this.operator.id === 'shazam_champion'
           ? '#fef08a'
           : '#facc15';
-      const boltGeo = new THREE.CylinderGeometry(0.08, 0.1, Math.min(dist, 9), 8);
-      const boltMat = new THREE.MeshBasicMaterial({
-        color: this.quadDamageTimer > 0 ? '#c084fc' : boltColor,
-        transparent: true,
-        opacity: 0.96,
+      const boltGroup = buildRealistic3DConstructBeam({
+        primaryColor: this.quadDamageTimer > 0 ? '#c084fc' : boltColor,
+        secondaryColor: '#ffffff',
+        length: Math.min(dist, 5.2),
+        radius: 0.14,
+        style: 'speed_lightning',
+        scale: useRealistic ? Math.max(1.0, cinemaScale * 0.95) : 1.0,
       });
-      const mesh = new THREE.Mesh(boltGeo, boltMat);
-      mesh.rotation.x = Math.PI / 2;
-      mesh.position.copy(origin);
-      mesh.lookAt(target);
-      this.scene.add(mesh);
-      projectileObj = mesh;
+      boltGroup.position.copy(origin);
+      boltGroup.lookAt(target);
+      this.scene.add(boltGroup);
+      projectileObj = boltGroup;
     } else if (cur.type === 'speed_punch') {
-      // Infinite Mass kinetic shock ring
-      const ringGeo = new THREE.RingGeometry(0.38, 0.92, 18);
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: this.quadDamageTimer > 0 ? '#c084fc' : '#fbbf24',
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.92,
+      // 3D Infinite Mass kinetic shock lance & ring
+      const speedGroup = buildRealistic3DConstructBeam({
+        primaryColor: this.quadDamageTimer > 0 ? '#c084fc' : '#facc15',
+        secondaryColor: '#fef9c3',
+        length: 3.4,
+        radius: 0.18,
+        style: 'speed_lightning',
+        scale: Math.max(1.0, cinemaScale * 0.95),
       });
-      const mesh = new THREE.Mesh(ringGeo, ringMat);
-      mesh.position.copy(origin);
-      mesh.lookAt(target);
-      this.scene.add(mesh);
-      projectileObj = mesh;
+      speedGroup.position.copy(origin);
+      speedGroup.lookAt(target);
+      this.scene.add(speedGroup);
+      projectileObj = speedGroup;
     } else if (cur.type === 'lantern_beam') {
-      // Emerald Oan Willpower hard-light beam
-      const beamGeo = new THREE.CylinderGeometry(0.14, 0.18, Math.min(dist, 10), 10);
-      const beamMat = new THREE.MeshBasicMaterial({
-        color: this.quadDamageTimer > 0 ? '#c084fc' : '#22c55e',
-        transparent: true,
-        opacity: 0.94,
+      // Volumetric 3D Emerald Oan Willpower construct lance (replaces flat green line!)
+      const lanternGroup = buildRealistic3DConstructBeam({
+        primaryColor: this.quadDamageTimer > 0 ? '#c084fc' : '#22c55e',
+        secondaryColor: '#dcfce7',
+        length: Math.min(dist, 5.6),
+        radius: 0.17,
+        style: 'green_lantern',
+        scale: useRealistic ? Math.max(1.05, cinemaScale * 0.95) : 1.0,
       });
-      const mesh = new THREE.Mesh(beamGeo, beamMat);
-      mesh.rotation.x = Math.PI / 2;
-      mesh.position.copy(origin);
-      mesh.lookAt(target);
-      this.scene.add(mesh);
-      projectileObj = mesh;
+      lanternGroup.position.copy(origin);
+      lanternGroup.lookAt(target);
+      this.scene.add(lanternGroup);
+      projectileObj = lanternGroup;
     } else if (cur.type === 'lantern_hammer') {
       // Projected Emerald Construct Warhammer Head
       const hammerGeo = new THREE.BoxGeometry(0.62, 0.42, 0.86);
@@ -1463,18 +2052,18 @@ export class CombatEngine {
       this.scene.add(mesh);
       projectileObj = mesh;
     } else if (cur.type === 'nichirin_thunder' || cur.type === 'thunder_flash') {
-      const flashGeo = new THREE.CylinderGeometry(0.08, 0.14, Math.min(dist, 10), 8);
-      const flashMat = new THREE.MeshBasicMaterial({
-        color: this.quadDamageTimer > 0 ? '#38bdf8' : cur.type === 'thunder_flash' ? '#fde047' : '#facc15',
-        transparent: true,
-        opacity: 0.96,
+      const boltGroup = buildRealistic3DConstructBeam({
+        primaryColor: this.quadDamageTimer > 0 ? '#38bdf8' : cur.type === 'thunder_flash' ? '#fde047' : '#facc15',
+        secondaryColor: '#ffffff',
+        length: Math.min(dist, 5.2),
+        radius: 0.15,
+        style: 'speed_lightning',
+        scale: useRealistic ? Math.max(1.0, cinemaScale * 0.92) : 1.0,
       });
-      const mesh = new THREE.Mesh(flashGeo, flashMat);
-      mesh.rotation.x = Math.PI / 2;
-      mesh.position.copy(origin);
-      mesh.lookAt(target);
-      this.scene.add(mesh);
-      projectileObj = mesh;
+      boltGroup.position.copy(origin);
+      boltGroup.lookAt(target);
+      this.scene.add(boltGroup);
+      projectileObj = boltGroup;
     } else if (cur.type === 'water_slash' || cur.type === 'sun_flame') {
       const arcGeo = new THREE.TorusGeometry(0.52, 0.1, 8, 16, Math.PI * 1.1);
       const arcMat = new THREE.MeshBasicMaterial({
@@ -1514,13 +2103,18 @@ export class CombatEngine {
           : cur.type === 'indra_arrow'
           ? '#a855f7'
           : cur.colorScheme.glow || '#38bdf8';
-      const cylGeo = new THREE.CylinderGeometry(cur.type === 'unibeam' ? 0.24 : 0.1, 0.14, Math.min(dist, 12), 10);
-      const mesh = new THREE.Mesh(cylGeo, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.94 }));
-      mesh.rotation.x = Math.PI / 2;
-      mesh.position.copy(origin);
-      mesh.lookAt(target);
-      this.scene.add(mesh);
-      projectileObj = mesh;
+      const beamGroup = buildRealistic3DConstructBeam({
+        primaryColor: col,
+        secondaryColor: '#ffffff',
+        length: Math.min(dist, 5.6),
+        radius: cur.type === 'unibeam' ? 0.24 : 0.15,
+        style: cur.type === 'chidori_blade' || cur.type === 'indra_arrow' ? 'speed_lightning' : 'energy_lance',
+        scale: useRealistic ? Math.max(1.0, cinemaScale * 0.9) : 1.0,
+      });
+      beamGroup.position.copy(origin);
+      beamGroup.lookAt(target);
+      this.scene.add(beamGroup);
+      projectileObj = beamGroup;
     } else if (
       cur.type === 'rasengan_orb' ||
       cur.type === 'limitless_blue' ||
@@ -1572,39 +2166,174 @@ export class CombatEngine {
       this.scene.add(mesh);
       projectileObj = mesh;
     } else {
-      // Tactical bullet tracer line
-      const geo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(0, 0, 0),
-        new THREE.Vector3(0, 0, -1.8)
-      ]);
-      const mat = new THREE.LineBasicMaterial({
-        color: this.quadDamageTimer > 0 ? '#c084fc' : '#fef08a',
-        linewidth: 2,
-      });
-      const line = new THREE.Line(geo, mat);
-      line.position.copy(origin);
-      line.lookAt(target);
-      this.scene.add(line);
-      projectileObj = line;
+      // Realistic 3D copper-jacketed FMJ bullet in Realistic 3D / Both modes (replaces flat line!)
+      if (useRealistic) {
+        const bulletObj = buildRealistic3DBulletGroup({
+          tracerColor: cur.colorScheme.glow || '#fef08a',
+          scale: Math.max(1.15, Math.min(2.1, cinemaScale * 1.15)),
+          isQuad: this.quadDamageTimer > 0,
+        });
+        bulletObj.position.copy(origin);
+        bulletObj.lookAt(target);
+        this.scene.add(bulletObj);
+        projectileObj = bulletObj;
+        isSpinBullet = true;
+      } else {
+        // Classic tactical bullet tracer line
+        const geo = new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(0, 0, 0),
+          new THREE.Vector3(0, 0, -1.8)
+        ]);
+        const mat = new THREE.LineBasicMaterial({
+          color: this.quadDamageTimer > 0 ? '#c084fc' : '#fef08a',
+          linewidth: 2,
+        });
+        const line = new THREE.Line(geo, mat);
+        line.position.copy(origin);
+        line.lookAt(target);
+        this.scene.add(line);
+        projectileObj = line;
+      }
     }
+
+    // Attach Cinema Hit-Wave collar to non-fist hero projectiles (skip duplicating on 3D bullets/beams)
+    if (useMist && !trackingOpts?.isBotAttack && !isFistStyleAttack(this.operator.id, cur) && !isSpinBullet) {
+      attachCinemaHitWaveCollar(projectileObj, palette, cinemaScale * 0.9);
+    }
+
+    const activeMistColor = trackingOpts?.isBotAttack ? '#fecdd3' : palette.mistColor;
+    const activeSmokeColor = trackingOpts?.isBotAttack ? '#fca5a5' : palette.smokeColor;
+    const activeWaveColor = trackingOpts?.isBotAttack ? '#fb7185' : palette.waveColor;
+    const activeLightningColor =
+      this.operator.id === 'green_lantern'
+        ? '#4ade80'
+        : this.operator.id === 'the_flash'
+        ? '#fde047'
+        : palette.waveColor;
+
+    if (useMist && this.cinemaMistManager) {
+      this.cinemaMistManager.spawnWakeMist(
+        origin,
+        dir,
+        activeMistColor,
+        activeSmokeColor,
+        trackingOpts?.isBotAttack ? 0.85 : cinemaScale * 1.1
+      );
+    }
+    if (useRealistic && hasLightningTrail && this.cinemaMistManager) {
+      this.cinemaMistManager.spawnLightningTrailSegment(
+        origin,
+        dir,
+        activeLightningColor,
+        '#ffffff',
+        Math.max(0.85, cinemaScale * 0.95),
+        true
+      );
+    }
+
+    const defaultSpeed = trackingOpts?.isBotAttack
+      ? 34
+      : trackingOpts?.homingActive
+      ? 58
+      : isSpinBullet
+      ? 92
+      : 112;
 
     this.bulletTracers.push({
       line: projectileObj,
       origin: origin.clone(),
       direction: dir,
-      distance: dist,
+      distance: trackingOpts?.homingActive ? Math.max(dist + 18, 66) : dist,
       progress: 0,
+      speed: trackingOpts?.speed ?? defaultSpeed,
+      isBotAttack: trackingOpts?.isBotAttack,
+      attackerName: trackingOpts?.attackerName,
+      weaponName: trackingOpts?.weaponName,
+      damageKind: trackingOpts?.damageKind ?? 'normal',
+      targetBotId: trackingOpts?.targetBotId,
+      targetLockPos: trackingOpts?.targetLockPos,
+      evadeRadius: trackingOpts?.evadeRadius ?? (this.settings.dodgeEvadeDistance ?? 2.0),
+      homingActive: trackingOpts?.homingActive ?? false,
+      homingBroken: false,
+      pendingDamage: trackingOpts?.pendingDamage,
+      isHeadshot: trackingOpts?.isHeadshot,
+      saitamaTier,
+      applyFrost: trackingOpts?.applyFrost,
+      applyVoidHeal: trackingOpts?.applyVoidHeal,
+      mistAccum: 0,
+      mistColor: activeMistColor,
+      smokeColor: activeSmokeColor,
+      waveColor: activeWaveColor,
+      secondaryColor: palette.secondaryWaveColor,
+      lightningTrail: useRealistic && hasLightningTrail,
+      lightningColor: activeLightningColor,
+      spinBullet: isSpinBullet,
+      cinemaScale: trackingOpts?.isBotAttack ? 0.9 : cinemaScale * palette.scaleBoost * 0.85,
+      age: 0,
+      maxAge: trackingOpts?.homingActive ? 2.4 : 1.15,
     });
   }
 
-  private damageBot(bot: typeof this.bots[0], damage: number, isHeadshot: boolean) {
-    if (bot.armor > 0) {
-      const armorAbsorb = Math.min(bot.armor, Math.floor(damage * 0.6));
-      bot.armor -= armorAbsorb;
-      bot.health -= (damage - armorAbsorb);
-    } else {
-      bot.health -= damage;
+  private normalizeDuelDamage(
+    rawDamage: number,
+    damageKind: 'normal' | 'skill' | 'ultimate' | 'clash_win',
+    isHeadshot: boolean = false
+  ): number {
+    if (this.gameMode !== 'duel_1v1') return rawDamage;
+    if (rawDamage <= 0) return 0;
+    if (damageKind === 'normal') {
+      // Normal punches / primary shots remove 3% of HP bar (4% headshot, strictly <= 5%)
+      return isHeadshot ? 4 : 3;
     }
+    if (damageKind === 'skill') {
+      // Special non-ultimate skills strictly capped <= 5%
+      return Math.min(5, Math.max(3, Math.round(rawDamage / 95)));
+    }
+    if (damageKind === 'ultimate') {
+      // Ultimate attacks destroy 15% of HP bar (never above 20%)
+      return 15;
+    }
+    // Simultaneous Ultimate Clash win deals 15%..20% HP based on tap dominance (never > 20%)
+    return Math.min(20, Math.max(15, Math.round(rawDamage)));
+  }
+
+  private emitDuelOpponentStatus(hitBot?: typeof this.bots[0], isHitEvent: boolean = false) {
+    const target = hitBot ?? (this.gameMode === 'duel_1v1' ? this.bots[0] : undefined);
+    if (!target) {
+      if (this.gameMode === 'duel_1v1') {
+        this.callbacks.onDuelOpponentChanged?.(null);
+      }
+      return;
+    }
+    this.callbacks.onDuelOpponentChanged?.({
+      name: target.name,
+      health: Math.max(0, Math.round(target.health)),
+      maxHealth: target.maxHealth || 100,
+      ultCharge: Math.round(target.ultCharge),
+      ultWindowActive: target.ultWindowTimer > 0,
+      isAlive: target.isAlive,
+      isHitEvent,
+    });
+  }
+
+  private damageBot(
+    bot: typeof this.bots[0],
+    damage: number,
+    isHeadshot: boolean,
+    damageKind: 'normal' | 'skill' | 'ultimate' | 'clash_win' = 'skill'
+  ): number {
+    const effectiveDamage = this.normalizeDuelDamage(damage, damageKind, isHeadshot);
+    if (effectiveDamage > 0) {
+      this.callbacks.onDamageDealt?.(Math.max(1, Math.round(effectiveDamage)));
+    }
+    if (this.gameMode !== 'duel_1v1' && bot.armor > 0) {
+      const armorAbsorb = Math.min(bot.armor, Math.floor(effectiveDamage * 0.6));
+      bot.armor -= armorAbsorb;
+      bot.health -= (effectiveDamage - armorAbsorb);
+    } else {
+      bot.health -= effectiveDamage;
+    }
+    this.emitDuelOpponentStatus(bot, true);
 
     // Bot hit reaction: turn toward player
     bot.state = 'hunt';
@@ -1615,7 +2344,9 @@ export class CombatEngine {
       bot.isAlive = false;
       bot.deaths += 1;
       bot.respawnTimer = 4.0;
+      bot.ultWindowTimer = 0;
       bot.mesh.visible = false;
+      this.emitDuelOpponentStatus(bot, true);
 
       this.kills += 1;
       this.streak += 1;
@@ -1635,61 +2366,98 @@ export class CombatEngine {
       };
       this.callbacks.onKillFeed(killEntry);
       this.updateScoresList();
+      this.emitKillScorePopup(killEntry);
 
       // Announcer streak check
       if (this.streak === 2) soundEngine.playAnnouncer('double_kill');
       else if (this.streak === 3) soundEngine.playAnnouncer('triple_kill');
       else if (this.streak >= 5) soundEngine.playAnnouncer('rampage');
 
-      // Check win condition
+      // Check win condition (defer victory banner if an ultimate cinematic is actively playing so every scene finishes!)
       if (this.kills >= this.killGoal) {
-        this.isMatchRunning = false;
-        soundEngine.playAnnouncer('victory');
-        this.callbacks.onMatchOver(this.operatorName, true);
-        const stats = this.buildEndOfMatchStats(true);
-        this.callbacks.onMatchOverWithStats?.(stats);
+        if (this.ultimateCinematic?.active) {
+          this.deferredVictoryPending = true;
+        } else {
+          this.flushAbilityTelemetry();
+          this.isMatchRunning = false;
+          soundEngine.playAnnouncer('victory');
+          this.callbacks.onMatchOver(this.operatorName, true);
+          const stats = this.buildEndOfMatchStats(true);
+          this.callbacks.onMatchOverWithStats?.(stats);
+        }
       }
     }
+    return effectiveDamage;
   }
 
-  public damagePlayer(damage: number, attackerName: string, weaponName: string = 'M4-Vanguard') {
+  public damagePlayer(
+    damage: number,
+    attackerName: string,
+    weaponName: string = 'M4-Vanguard',
+    damageKind: 'normal' | 'skill' | 'ultimate' | 'clash_win' = 'skill',
+    isHeadshot: boolean = false
+  ) {
     if (this.health <= 0) return;
 
-    // Superman Invulnerability / Stagger Resistance (Poise) mechanic:
-    // Standard enemy hits deal 0 HP damage while Poise holds, absorbing solar charge!
-    if (this.operator.id === 'superman') {
-      if (!this.isStaggered && this.staggerResistance > 0) {
-        this.staggerDelayTimer = 2.0;
-        const poiseCost = Math.max(8, Math.round(damage * 0.55));
-        this.staggerResistance = Math.max(0, this.staggerResistance - poiseCost);
-        this.kiEnergy = Math.min(100, this.kiEnergy + 6);
-        this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+    // Training Center Zero-Injury Protocol: enemy gunfire, spells & burns do 0 injury
+    if (this.isTraining) {
+      this.playerBurnTimer = 0;
+      this.playerWaterSlowTimer = 0;
+      const now = performance.now();
+      if (now - this.lastTrainingShieldTime > 700) {
+        this.lastTrainingShieldTime = now;
         soundEngine.playStaggerDeflect();
-
-        if (this.staggerResistance <= 0) {
-          this.isStaggered = true;
-          this.staggerRecoverTimer = 3.0;
-          this.screenShake = Math.max(this.screenShake, 0.75);
-          this.callbacks.onPowerUpActive('POISE BROKEN — STAGGERED!', 3.0);
-        }
-        this.callbacks.onStaggerChanged?.(Math.round(this.staggerResistance), this.isStaggered);
-        return;
+        this.callbacks.onTrainingEvent?.('shielded_hit');
       }
+      return;
     }
 
-    // Silvester A.Jais Sovereign Armor passively mitigates 45% of incoming damage
-    if (this.operator.id === 'silvester_jais') {
-      damage = Math.max(1, Math.round(damage * 0.55));
-    } else if (this.operator.id === 'satoru_gojo' || this.operator.id === 'anos_voldigoad') {
-      // Gojo Limitless Infinity & Anos Demon King Tyrant barrier mitigate 35% of incoming damage
-      damage = Math.max(1, Math.round(damage * 0.65));
-    } else if (this.operator.id === 'iron_man' || this.operator.id === 'monkey_d_luffy' || this.operator.id === 'garou_opm') {
-      damage = Math.max(1, Math.round(damage * 0.78));
+    const isDuel = this.gameMode === 'duel_1v1';
+    if (isDuel) {
+      // In 1v1 duels: Infinity / invulnerability / DR do not work; strict HP % applies directly
+      damage = this.normalizeDuelDamage(damage, damageKind, isHeadshot);
+    } else {
+      // Superman Invulnerability / Stagger Resistance (Poise) mechanic:
+      // Standard enemy hits deal 0 HP damage while Poise holds, absorbing solar charge!
+      if (this.operator.id === 'superman') {
+        if (!this.isStaggered && this.staggerResistance > 0) {
+          this.staggerDelayTimer = 2.0;
+          const poiseCost = Math.max(8, Math.round(damage * 0.55));
+          this.staggerResistance = Math.max(0, this.staggerResistance - poiseCost);
+          this.kiEnergy = Math.min(100, this.kiEnergy + 6);
+          this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+          soundEngine.playStaggerDeflect();
+
+          if (this.staggerResistance <= 0) {
+            this.isStaggered = true;
+            this.staggerRecoverTimer = 3.0;
+            this.screenShake = Math.max(this.screenShake, 0.75);
+            this.callbacks.onPowerUpActive('POISE BROKEN — STAGGERED!', 3.0);
+          }
+          this.callbacks.onStaggerChanged?.(Math.round(this.staggerResistance), this.isStaggered);
+          return;
+        }
+      }
+
+      // Silvester A.Jais Sovereign Armor passively mitigates 45% of incoming damage
+      if (this.operator.id === 'silvester_jais') {
+        damage = Math.max(1, Math.round(damage * 0.55));
+      } else if (this.operator.id === 'saitama') {
+        const tier = this.getSaitamaTerraTier();
+        const drMult = [0.55, 0.48, 0.42, 0.35, 0.28, 0.22][tier];
+        damage = Math.max(1, Math.round(damage * drMult));
+        this.saitamaHitFaceTimer = 1.4;
+      } else if (this.operator.id === 'satoru_gojo' || this.operator.id === 'anos_voldigoad') {
+        // Gojo Limitless Infinity & Anos Demon King Tyrant barrier mitigate 35% of incoming damage
+        damage = Math.max(1, Math.round(damage * 0.65));
+      } else if (this.operator.id === 'iron_man' || this.operator.id === 'monkey_d_luffy' || this.operator.id === 'garou_opm') {
+        damage = Math.max(1, Math.round(damage * 0.78));
+      }
     }
 
     soundEngine.playDamageTaken();
 
-    if (this.armor > 0) {
+    if (!isDuel && this.armor > 0) {
       const absorbed = Math.min(this.armor, Math.floor(damage * 0.65));
       this.armor -= absorbed;
       this.health -= (damage - absorbed);
@@ -1722,6 +2490,7 @@ export class CombatEngine {
       };
       this.callbacks.onKillFeed(killEntry);
       this.updateScoresList();
+      this.emitKillScorePopup(killEntry);
 
       // Respawn after 3 seconds
       setTimeout(() => {
@@ -1732,7 +2501,7 @@ export class CombatEngine {
 
   private respawnPlayer() {
     this.health = 100;
-    this.armor = 50;
+    this.armor = this.gameMode === 'duel_1v1' ? 0 : 50;
     this.staggerResistance = 100;
     this.isStaggered = false;
     this.playerBurnTimer = 0;
@@ -1748,7 +2517,7 @@ export class CombatEngine {
     this.callbacks.onHealthChanged(this.health, this.armor);
   }
 
-  private updateScoresList() {
+  private computeSortedScores(): CombatantScore[] {
     const list: CombatantScore[] = [
       {
         id: 'player',
@@ -1773,7 +2542,36 @@ export class CombatEngine {
     ];
 
     list.sort((a, b) => b.score - a.score);
-    this.callbacks.onScoresUpdated(list);
+    return list;
+  }
+
+  private updateScoresList() {
+    this.callbacks.onScoresUpdated(this.computeSortedScores());
+  }
+
+  private emitKillScorePopup(entry: KillFeedEntry) {
+    if (entry.killerIsPlayer && (entry.isHeadshot || this.streak >= 2)) {
+      soundEngine.playHeroKillQuip(this.operator.id);
+    }
+    this.callbacks.onKillScorePopup?.({
+      id: entry.id,
+      killerName: entry.killerName,
+      killerIsPlayer: entry.killerIsPlayer,
+      victimName: entry.victimName,
+      victimIsPlayer: entry.victimIsPlayer,
+      timeRemainingSeconds: this.getMatchTimeRemaining(),
+      killGoal: this.killGoal,
+      scores: this.computeSortedScores(),
+      timestamp: entry.timestamp,
+    });
+  }
+
+  private flushAbilityTelemetry() {
+    if (this.abilitiesUsed > this.lastReportedAbilitiesUsed) {
+      const diff = this.abilitiesUsed - this.lastReportedAbilitiesUsed;
+      this.lastReportedAbilitiesUsed = this.abilitiesUsed;
+      this.callbacks.onAbilityUsed?.(diff);
+    }
   }
 
   private afterDraw(cb: () => void) {
@@ -1810,6 +2608,20 @@ export class CombatEngine {
     const delta = Math.min(this.clock.getDelta(), 0.05);
 
     if (this.isMatchRunning) {
+      if (this.ultimateCinematic?.active) {
+        this.updateUltimateCinematic(delta);
+        if (this.activeFlowingAura) {
+          const done = updateFlowingAura(this.activeFlowingAura, delta);
+          if (done) this.activeFlowingAura = null;
+        }
+        this.updateCapeClothPhysics(delta);
+        this.updateBulletTracers(delta);
+        this.cinemaMistManager?.update(delta);
+        this.worldSimulator?.update(delta, this.playerPos);
+        this.renderer.render(this.scene, this.camera);
+        this.afterDraw(this.tick);
+        return;
+      }
       this.updatePlayerMovement(delta);
       this.updateWeaponAnimation(delta);
       this.updateCapeClothPhysics(delta);
@@ -1820,7 +2632,26 @@ export class CombatEngine {
       this.updatePowerUps(delta);
       this.updateBots(delta);
       this.updateBulletTracers(delta);
+      this.cinemaMistManager?.update(delta);
       this.updateWitchSpells(delta);
+      this.updateFartClouds(delta);
+      if (this.shadowArmy) {
+        this.updateShadowArmy(delta);
+      }
+      if (this.isFlying && this.operator.id === 'saitama') {
+        if (this.fartPropulsionTimer > 0) {
+          this.fartPropulsionTimer = Math.max(0, this.fartPropulsionTimer - delta);
+        }
+        const flightSpeed = this.playerVelocity.length();
+        this.fartPuffAccum += delta * (flightSpeed > 10 ? 1.8 : 0.75);
+        if (this.fartPuffAccum >= 0.24) {
+          this.fartPuffAccum = 0;
+          this.spawnSeriousFartCloud(false);
+          if (flightSpeed > 12) {
+            soundEngine.playSeriousFartPropulsion(false);
+          }
+        }
+      }
       this.worldSimulator?.update(delta, this.playerPos);
 
       // Witch Elemental Burn DoT & Water Slow timers (resisted by Fire/Frost Maxwell)
@@ -1919,14 +2750,20 @@ export class CombatEngine {
             : 11.5;
         this.kiEnergy = Math.min(100, this.kiEnergy + delta * heroRegen);
         this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+      } else if (this.operator.id === 'saitama' && this.kiEnergy < 100) {
+        const tier = this.getSaitamaTerraTier();
+        this.kiEnergy = Math.min(100, this.kiEnergy + delta * (24.0 + tier * 2.5));
+        this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
       } else if (this.kiEnergy < 100 && !this.operator.id.startsWith('vanguard') && !this.operator.id.startsWith('spectre') && !this.operator.id.startsWith('reaper')) {
         this.kiEnergy = Math.min(100, this.kiEnergy + delta * 12.0);
         this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
       }
 
-      // Passive Cellular / Spirit / Demon Regeneration (Muzan, Rimuru, Naruto, Anos, Itachi)
+      // Passive Cellular / Spirit / Demon / Terra Regeneration
+      const saitamaTier = this.getSaitamaTerraTier();
       if (
-        (this.operator.id === 'muzan_kibutsuji' ||
+        ((this.operator.id === 'saitama' && saitamaTier >= 1) ||
+          this.operator.id === 'muzan_kibutsuji' ||
           this.operator.id === 'rimuru_tempest' ||
           this.operator.id === 'naruto_uzumaki' ||
           this.operator.id === 'anos_voldigoad' ||
@@ -1935,7 +2772,8 @@ export class CombatEngine {
         this.health < 100
       ) {
         const prevFloor = Math.floor(this.health);
-        this.health = Math.min(100, this.health + delta * 2.8);
+        const regenPerSec = this.operator.id === 'saitama' ? 1.5 + saitamaTier * 0.9 : 2.8;
+        this.health = Math.min(100, this.health + delta * regenPerSec);
         if (Math.floor(this.health) !== prevFloor || this.health >= 100) {
           this.callbacks.onHealthChanged(Math.round(this.health), Math.round(this.armor));
         }
@@ -1959,15 +2797,19 @@ export class CombatEngine {
         }
       }
 
-      // Match timer countdown
-      this.matchTimer -= delta;
-      if (this.matchTimer <= 0) {
-        this.isMatchRunning = false;
-        if (this.isThermalOverload) this.stopThermalOverload();
-        const isPlayerWin = this.kills >= 10;
-        this.callbacks.onMatchOver(isPlayerWin ? this.operatorName : 'Hostile Team', isPlayerWin);
-        const stats = this.buildEndOfMatchStats(isPlayerWin);
-        this.callbacks.onMatchOverWithStats?.(stats);
+      this.flushAbilityTelemetry();
+
+      // Match timer countdown (paused in infinite-time Training Center)
+      if (!this.isTraining) {
+        this.matchTimer -= delta;
+        if (this.matchTimer <= 0) {
+          this.isMatchRunning = false;
+          if (this.isThermalOverload) this.stopThermalOverload();
+          const isPlayerWin = this.kills >= 10;
+          this.callbacks.onMatchOver(isPlayerWin ? this.operatorName : 'Hostile Team', isPlayerWin);
+          const stats = this.buildEndOfMatchStats(isPlayerWin);
+          this.callbacks.onMatchOverWithStats?.(stats);
+        }
       }
     }
 
@@ -2012,11 +2854,25 @@ export class CombatEngine {
     if (this.punchAnimTimer > 0) {
       this.punchAnimTimer = Math.max(0, this.punchAnimTimer - delta);
     }
+    if (this.saitamaUltimateFaceTimer > 0) {
+      this.saitamaUltimateFaceTimer = Math.max(0, this.saitamaUltimateFaceTimer - delta);
+    }
+    if (this.saitamaHitFaceTimer > 0) {
+      this.saitamaHitFaceTimer = Math.max(0, this.saitamaHitFaceTimer - delta);
+    }
 
-    // Apply rotation to Camera
+    // Apply rotation to Camera (supports custom vertical viewpoint tilt such as From Up / Sky View)
+    const camPitchBias = this.isThirdPerson
+      ? THREE.MathUtils.degToRad(THREE.MathUtils.clamp(this.settings.cameraPitchOffset ?? 0, -65, 25))
+      : 0;
+    const effectivePitch = THREE.MathUtils.clamp(
+      this.playerPitch + camPitchBias + this.recoilPitch + simShake.pitchOffset + localShakePitch,
+      -1.42,
+      1.28
+    );
     this.camera.rotation.order = 'YXZ';
     this.camera.rotation.y = this.playerYaw + this.recoilYaw + simShake.yawOffset + localShakeYaw;
-    this.camera.rotation.x = this.playerPitch + this.recoilPitch + simShake.pitchOffset + localShakePitch;
+    this.camera.rotation.x = effectivePitch;
     this.camera.rotation.z = simShake.rollOffset + (this.slideTimer > 0 ? 0.04 : 0);
 
     // 2. Process Movement Vector with GroundLayer FrictionCoefficient (0.85)
@@ -2044,9 +2900,11 @@ export class CombatEngine {
       tanjiro_kamado: 1.2,
       wonder_woman: 1.2,
     };
+    const saitamaMoveBonus =
+      this.operator.id === 'saitama' ? 1.42 + this.getSaitamaTerraTier() * 0.05 : 0;
     const speedMultiplier =
       (this.speedBoostTimer > 0 ? 1.7 : 1.0) *
-      (heroSpeedMap[this.operator.id] || 1.0) *
+      (saitamaMoveBonus || heroSpeedMap[this.operator.id] || 1.0) *
       (this.operator.id === 'maxwell_shodron' && this.currentMagicElement === 'lightning' ? 1.38 : 1.0) *
       (this.isADS ? 0.6 : 1.0) *
       (this.isCrouched ? 0.5 : 1.0) *
@@ -2113,7 +2971,10 @@ export class CombatEngine {
         const flightDir = camForward
           .multiplyScalar(this.moveInput.y)
           .add(right.clone().multiplyScalar(this.moveInput.x));
-        const flightMaxSpeed = (this.speedBoostTimer > 0 ? 25.0 : 18.5);
+        const isSaitama = this.operator.id === 'saitama';
+        const terraTier = this.getSaitamaTerraTier();
+        const flightMaxSpeed =
+          (this.speedBoostTimer > 0 ? 25.0 : 18.5) + (isSaitama ? 6.0 + terraTier * 1.8 : 0);
         if (flightDir.lengthSq() > 0.01) {
           flightDir.normalize();
           this.playerVelocity.x = THREE.MathUtils.damp(this.playerVelocity.x, flightDir.x * flightMaxSpeed, 4.2, delta);
@@ -2160,9 +3021,10 @@ export class CombatEngine {
       }
     }
 
-    // Gravity (disabled during active Flight or Thermal Overload hover)
+    // Gravity (Moon 0.38G reduced gravity, disabled during active Flight or Thermal Overload hover)
     if (!this.isFlying && !this.isThermalOverload) {
-      this.playerVelocity.y -= 18.0 * delta;
+      const gravityAccel = this.activeMap.theme === 'the_moon' ? 7.2 : 18.0;
+      this.playerVelocity.y -= gravityAccel * delta;
     }
 
     const eyeHeightOffset = this.getEyeHeightOffset();
@@ -2203,6 +3065,7 @@ export class CombatEngine {
 
     // Full narrowphase 3D collision resolution (walls, buildings, waist-high barriers, cylinders, trees, walkable ramps, craters)
     const charHeight = eyeHeightOffset + 0.16;
+    const preLandingVelY = this.playerVelocity.y;
     const collisionRes = resolveCharacterCollision(
       nextFeetPos,
       prevFeetY,
@@ -2214,8 +3077,12 @@ export class CombatEngine {
     );
 
     if (collisionRes.isGrounded) {
-      if (!this.wasGrounded && this.playerVelocity.y <= -2.5) {
-        this.worldSimulator?.spawnFootstepDust(nextFeetPos, 1.8);
+      if (!this.wasGrounded && preLandingVelY <= -2.5) {
+        this.landingDip = Math.min(0.24, Math.abs(preLandingVelY) * 0.016);
+        this.worldSimulator?.spawnFootstepDust(
+          nextFeetPos,
+          this.activeMap.theme === 'the_moon' ? 2.4 : 1.8
+        );
         soundEngine.playFootstep();
       }
       this.isGrounded = true;
@@ -2357,6 +3224,62 @@ export class CombatEngine {
       if (orbitGroup) {
         orbitGroup.rotation.y += delta * (this.currentMagicElement === 'lightning' ? 3.2 : 1.45);
       }
+      const terraHalo = this.playerMesh.userData?.terraHalo as THREE.Object3D | undefined;
+      if (terraHalo) {
+        terraHalo.rotation.z += delta * 1.9;
+        if (!this.playerMesh.userData?.isSaitamaV2) {
+          terraHalo.rotation.x = Math.PI / 2 + Math.sin(elapsed * 2.1) * 0.18;
+        }
+      }
+      const terraOrbit = this.playerMesh.userData?.terraOrbitGroup as THREE.Object3D | undefined;
+      if (terraOrbit) {
+        terraOrbit.rotation.y += delta * (1.8 + this.getSaitamaTerraTier() * 0.55);
+      }
+      const leftFistGlow = this.playerMesh.userData?.leftFistGlow as THREE.Mesh | undefined;
+      const rightFistGlow = this.playerMesh.userData?.rightFistGlow as THREE.Mesh | undefined;
+      if (leftFistGlow && rightFistGlow) {
+        const pulse = 1 + Math.sin(elapsed * 7.5) * 0.16 + (this.punchAnimTimer > 0 ? 0.45 : 0);
+        leftFistGlow.scale.setScalar(pulse);
+        rightFistGlow.scale.setScalar(pulse);
+      }
+
+      if (this.activeFlowingAura) {
+        const done = updateFlowingAura(this.activeFlowingAura, delta);
+        if (done) {
+          this.activeFlowingAura = null;
+        }
+      }
+
+      // Live 5-stage facial expressions for dedicated Saitama V2 model
+      if (this.operator.id === 'saitama' && this.playerMesh.userData?.isSaitamaV2) {
+        const saitamaTier = this.getSaitamaTerraTier();
+        const isSeriousSkin = Boolean(this.playerMesh.userData?.saitamaIsSeriousSkin);
+        let nextExpr: SaitamaExpression = 'idle';
+        if (
+          this.saitamaUltimateFaceTimer > 0 ||
+          (saitamaTier >= 4 && (this.punchAnimTimer > 0 || this.isFiring))
+        ) {
+          nextExpr = 'ultimate';
+        } else if (
+          isSeriousSkin ||
+          this.health <= 35 ||
+          this.quadDamageTimer > 0 ||
+          saitamaTier >= 1
+        ) {
+          nextExpr = 'serious';
+        } else if (
+          this.punchAnimTimer > 0 ||
+          this.kickTimer > 0 ||
+          this.isFiring ||
+          this.saitamaHitFaceTimer > 0 ||
+          this.streak >= 2
+        ) {
+          nextExpr = 'focused';
+        } else if (isMoving || !this.isGrounded || this.isSprinting || this.isFlying) {
+          nextExpr = 'alert';
+        }
+        setSaitamaExpression(this.playerMesh, nextExpr);
+      }
 
       const feetY = Math.max(groundY, this.playerPos.y - (this.slideTimer > 0 ? 0.95 : this.isCrouched ? 1.1 : 1.7));
       const walkBob = isMoving && this.isGrounded && this.slideTimer <= 0 && !this.isFlying ? Math.abs(Math.sin(elapsed * 11)) * 0.06 : 0;
@@ -2447,12 +3370,13 @@ export class CombatEngine {
       return;
     }
 
-    // Third-person customizable cinematic viewing point (distance zoom, height, and shoulder offset)
-    const zoomDistMult = THREE.MathUtils.clamp(this.settings.cameraZoom ?? 1.0, 0.55, 2.2);
-    const userHeight = THREE.MathUtils.clamp(this.settings.cameraHeight ?? 0.0, -0.45, 0.85);
-    const userShoulder = THREE.MathUtils.clamp(this.settings.cameraShoulder ?? 0.0, -0.85, 0.85);
+    // Third-person customizable cinematic viewing point (distance zoom, overhead height, and shoulder offset)
+    const zoomDistMult = THREE.MathUtils.clamp(this.settings.cameraZoom ?? 1.0, 0.5, 3.2);
+    const userHeight = THREE.MathUtils.clamp(this.settings.cameraHeight ?? 0.0, -0.6, 10.5);
+    const userShoulder = THREE.MathUtils.clamp(this.settings.cameraShoulder ?? 0.0, -1.0, 1.0);
 
-    const backDist = (this.isADS ? 1.55 : 2.15) * zoomDistMult;
+    const isSaitamaV2 = this.operator.id === 'saitama' && Boolean(this.playerMesh?.userData?.isSaitamaV2);
+    const backDist = (this.isADS ? (isSaitamaV2 ? 1.15 : 1.22) : (isSaitamaV2 ? 1.44 : 1.72)) * zoomDistMult;
     const sideOffset = this.isADS
       ? (userShoulder >= 0 ? Math.max(0.42, userShoulder) : Math.min(-0.42, userShoulder))
       : userShoulder;
@@ -2460,20 +3384,26 @@ export class CombatEngine {
 
     const camForward = new THREE.Vector3();
     this.camera.getWorldDirection(camForward);
+    // For overhead / "From Up" viewpoints, anchor horizontal pull-back along playerYaw so high camera stays over player
+    const horizForward = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+    const overheadBlend = THREE.MathUtils.clamp((userHeight - 1.0) / 2.2, 0, 1);
+    const pullBackDir = camForward.clone().lerp(horizForward, overheadBlend).normalize();
     const camRight = new THREE.Vector3(Math.cos(this.playerYaw), 0, -Math.sin(this.playerYaw));
 
+    this.landingDip = THREE.MathUtils.damp(this.landingDip, 0, 12, Math.max(0, delta));
+    const defaultPivotY = this.slideTimer > 0 ? 0.55 : this.isADS ? 1.28 : isSaitamaV2 ? 1.12 : 1.04;
     const pivot = new THREE.Vector3(
       this.playerPos.x,
       Math.max(
         groundY + 0.35,
-        feetYForCam + (this.slideTimer > 0 ? 0.55 : this.isADS ? 1.28 : 1.04) + userHeight
+        feetYForCam + defaultPivotY + userHeight - this.landingDip
       ),
       this.playerPos.z
     );
 
     const desiredCamPos = pivot
       .clone()
-      .addScaledVector(camForward, -backDist)
+      .addScaledVector(pullBackDir, -backDist)
       .addScaledVector(camRight, sideOffset);
 
     // Clamp camera above ground heightfield
@@ -2503,7 +3433,7 @@ export class CombatEngine {
     if (delta <= 0) {
       this.camera.position.copy(desiredCamPos);
     } else {
-      this.camera.position.lerp(desiredCamPos, Math.min(1, delta * 24));
+      this.camera.position.lerp(desiredCamPos, 1 - Math.exp(-24 * delta));
     }
   }
 
@@ -2595,14 +3525,22 @@ export class CombatEngine {
       this.health = Math.min(100, this.health + 50);
       this.callbacks.onHealthChanged(this.health, this.armor);
     } else if (pUp.type === 'armor') {
-      this.armor = Math.min(100, this.armor + 50);
-      this.callbacks.onHealthChanged(this.health, this.armor);
+      if (this.gameMode === 'duel_1v1') {
+        this.health = Math.min(100, this.health + 15);
+        this.callbacks.onHealthChanged(this.health, 0);
+        this.callbacks.onPowerUpActive('1v1 DUEL: +15 HP (NO ARMOR)', 1.8);
+      } else {
+        this.armor = Math.min(100, this.armor + 50);
+        this.callbacks.onHealthChanged(this.health, this.armor);
+      }
     } else if (pUp.type === 'quad_damage') {
       this.quadDamageTimer = 15;
       soundEngine.playAnnouncer('quad_damage');
+      this.triggerFlowingAura(this.operator.selectedSkinId, '#f59e0b', 5.0);
       this.callbacks.onPowerUpActive('QUAD DAMAGE (4x)', 15);
     } else if (pUp.type === 'speed') {
       this.speedBoostTimer = 15;
+      this.triggerFlowingAura(this.operator.selectedSkinId, '#38bdf8', 5.0);
       this.callbacks.onPowerUpActive('SPEED OVERDRIVE (2x)', 15);
     } else if (pUp.type === 'ammo') {
       const cur = this.getCurrentWeapon();
@@ -2615,6 +3553,12 @@ export class CombatEngine {
   private updateBots(delta: number) {
     const time = this.clock.getElapsedTime();
     const ctx = this.getCollisionContext();
+    const isDuel = this.gameMode === 'duel_1v1';
+    this.duelUiAccum += delta;
+    if (isDuel && this.duelUiAccum >= 0.12) {
+      this.duelUiAccum = 0;
+      this.emitDuelOpponentStatus();
+    }
 
     this.bots.forEach(bot => {
       if (!bot.isAlive) {
@@ -2622,11 +3566,15 @@ export class CombatEngine {
         if (bot.respawnTimer <= 0) {
           // Respawn Bot
           bot.isAlive = true;
-          bot.health = bot.isWitch ? 120 : 100;
-          bot.armor = bot.isWitch ? 30 : 25;
+          bot.health = isDuel ? 100 : (bot.isWitch ? 120 : 100);
+          bot.maxHealth = bot.health;
+          bot.armor = isDuel ? 0 : (bot.isWitch ? 30 : 25);
+          bot.ultCharge = 0;
+          bot.ultWindowTimer = 0;
           bot.frozenTimer = 0;
           bot.castAnimTimer = 0;
           bot.mesh.visible = true;
+          if (isDuel) this.emitDuelOpponentStatus();
 
           const spawnIdx = Math.floor(Math.random() * (this.builtMap?.spawnPoints.length || 1));
           const spawn = this.builtMap?.spawnPoints[spawnIdx] || new THREE.Vector3(0, 0, 0);
@@ -2674,6 +3622,30 @@ export class CombatEngine {
         bot.rotY = Math.atan2(lookDir.x, lookDir.z);
         bot.mesh.rotation.y = bot.rotY;
 
+        if (isDuel && !this.ultimateCinematic?.active) {
+          if (bot.ultWindowTimer > 0) {
+            bot.ultWindowTimer -= delta;
+            if (bot.ultWindowTimer <= 0) {
+              bot.ultCharge = 0;
+              bot.ultWindowTimer = 0;
+              this.spawnSigilRing(bot.pos.clone().setY(bot.pos.y + 0.5), '#ef4444', 14, 480);
+              soundEngine.playUltimateExplosion(0.95, 'plasma');
+              this.screenShake = Math.max(this.screenShake, 0.9);
+              this.damagePlayer(15, bot.name, 'Rival Ultimate', 'ultimate', false);
+              this.callbacks.onPowerUpActive(`${bot.name.toUpperCase()} LANDED ULTIMATE (-15% HP)!`, 2.0);
+              this.emitDuelOpponentStatus();
+            }
+          } else {
+            bot.ultCharge = Math.min(100, bot.ultCharge + delta * 9.5);
+            if (bot.ultCharge >= 100) {
+              bot.ultWindowTimer = 1.8;
+              soundEngine.playAnnouncer('quad_damage');
+              this.callbacks.onPowerUpActive('RIVAL CHARGING ULTIMATE — HIT [Q] TO CLASH!', 1.8);
+              this.emitDuelOpponentStatus();
+            }
+          }
+        }
+
         if (bot.isWitch) {
           // Elemental Witch casts Fire Magic & Water Magic projectiles
           if (time - bot.lastShotTime > 1.45) {
@@ -2689,13 +3661,37 @@ export class CombatEngine {
             bot.pos.addScaledVector(lookDir, -delta * 2.6);
           }
         } else {
-          // Shoot at player with reasonable accuracy interval
-          if (time - bot.lastShotTime > 1.2) {
+          // Shoot/strike at player with 78% tracked lock-on (evadable by sliding or moving 2m away)
+          if (time - bot.lastShotTime > 1.25) {
             bot.lastShotTime = time;
-            if (Math.random() < 0.45) {
-              this.damagePlayer(18, bot.name, 'M4-Vanguard');
+            const trackingChance = THREE.MathUtils.clamp(
+              (this.settings.attackTrackingChance ?? 78) / 100,
+              0,
+              1
+            );
+            const evadeDist = THREE.MathUtils.clamp(
+              this.settings.dodgeEvadeDistance ?? 2.0,
+              0.6,
+              5.0
+            );
+            const willTrack = Math.random() < trackingChance;
+            const origin = bot.pos.clone().setY(bot.pos.y + 1.28);
+            const targetPt = this.playerPos.clone().add(new THREE.Vector3(0, -0.15, 0));
+            if (!willTrack) {
+              targetPt.x += (Math.random() - 0.5) * 4.4;
+              targetPt.z += (Math.random() - 0.5) * 4.4;
             }
-            this.createBulletTracer(bot.pos.clone().setY(bot.pos.y + 1.2), this.playerPos.clone());
+            this.createBulletTracer(origin, targetPt, {
+              isBotAttack: true,
+              attackerName: bot.name,
+              weaponName: 'Tracked Strike',
+              damageKind: 'normal',
+              targetLockPos: this.playerPos.clone(),
+              evadeRadius: evadeDist,
+              homingActive: willTrack,
+              pendingDamage: 16,
+              speed: 33,
+            });
           }
           if (distToPlayer > 12) {
             bot.pos.addScaledVector(lookDir, delta * 3.5);
@@ -2709,14 +3705,38 @@ export class CombatEngine {
         bot.pos.addScaledVector(forward, delta * 2.2);
       }
 
-      // Gravity + solid obstacle/ramp collision for bots (so enemies can't walk through walls!)
-      bot.pos.y = Math.max(0, bot.pos.y - 9.0 * delta);
+      // Gravity + solid obstacle/ramp collision for bots (Moon 0.38G reduced gravity)
+      const botGrav = this.activeMap.theme === 'the_moon' ? 4.2 : 9.0;
+      bot.pos.y = Math.max(0, bot.pos.y - botGrav * delta);
       const botRes = resolveCharacterCollision(bot.pos, prevBotY, 0.45, 1.8, null, ctx);
       if (botRes.hitWall) {
         // Nudge patrol heading away from walls so bots steer around obstacles cleanly
         bot.rotY += delta * 2.2;
       }
+      const movedHoriz =
+        Math.hypot(bot.pos.x - bot.mesh.position.x, bot.pos.z - bot.mesh.position.z) > 0.001 ||
+        bot.state === 'patrol' ||
+        distToPlayer > 12;
       bot.mesh.position.copy(bot.pos);
+
+      // Articulated realistic limb stride for humanoid bots
+      const leftLeg = bot.mesh.userData?.leftLegGroup as THREE.Object3D | undefined;
+      const rightLeg = bot.mesh.userData?.rightLegGroup as THREE.Object3D | undefined;
+      const leftArm = bot.mesh.userData?.leftArmGroup as THREE.Object3D | undefined;
+      const rightArm = bot.mesh.userData?.rightArmGroup as THREE.Object3D | undefined;
+      if (leftLeg && rightLeg && leftArm && rightArm) {
+        const botAmp = movedHoriz ? 0.45 : 0.05;
+        const phase = time * 8.5 + (bot.id.charCodeAt(bot.id.length - 1) || 0);
+        const lr = Math.min(1, delta * 14);
+        leftLeg.rotation.x = THREE.MathUtils.lerp(leftLeg.rotation.x, Math.sin(phase) * botAmp, lr);
+        rightLeg.rotation.x = THREE.MathUtils.lerp(rightLeg.rotation.x, -Math.sin(phase) * botAmp, lr);
+        leftArm.rotation.x = THREE.MathUtils.lerp(leftArm.rotation.x, -0.1 - Math.sin(phase) * botAmp * 0.6, lr);
+        rightArm.rotation.x = THREE.MathUtils.lerp(
+          rightArm.rotation.x,
+          bot.state === 'attack' ? -0.45 : -0.1 + Math.sin(phase) * botAmp * 0.6,
+          lr
+        );
+      }
     });
 
     // Bot-to-Bot horizontal capsule separation so AI fighters never stack inside one another
@@ -2878,14 +3898,14 @@ export class CombatEngine {
             if (isFireImmune) {
               this.playerBurnTimer = 0;
               this.callbacks.onPowerUpActive('PYRO FORM — FIRE RESISTED', 1.4);
-              this.damagePlayer(4, spell.attackerName, 'Fire Magic (Resisted)');
+              this.damagePlayer(4, spell.attackerName, 'Fire Magic (Resisted)', 'normal');
             } else {
               this.playerBurnTimer = 2.2;
               this.burnTickAccum = 0;
               this.playerBurnAttacker = spell.attackerName;
               this.screenShake = Math.max(this.screenShake, 0.45);
               this.callbacks.onPowerUpActive('BURNING — FIRE MAGIC', 2.2);
-              this.damagePlayer(18, spell.attackerName, 'Fire Magic');
+              this.damagePlayer(18, spell.attackerName, 'Fire Magic', 'skill');
             }
           } else {
             const isFrostImmune =
@@ -2893,7 +3913,7 @@ export class CombatEngine {
             if (isFrostImmune) {
               this.playerWaterSlowTimer = 0;
               this.callbacks.onPowerUpActive('FROST FORM — CHILL IMMUNE', 1.4);
-              this.damagePlayer(4, spell.attackerName, 'Water Magic (Resisted)');
+              this.damagePlayer(4, spell.attackerName, 'Water Magic (Resisted)', 'normal');
             } else {
               this.playerWaterSlowTimer = 1.8;
               // Hydro surge knockback
@@ -2901,7 +3921,7 @@ export class CombatEngine {
               this.playerVelocity.addScaledVector(push, 7.5);
               this.screenShake = Math.max(this.screenShake, 0.35);
               this.callbacks.onPowerUpActive('CHILLED — WATER MAGIC', 1.8);
-              this.damagePlayer(15, spell.attackerName, 'Water Magic');
+              this.damagePlayer(15, spell.attackerName, 'Water Magic', 'skill');
             }
           }
         }
@@ -2914,66 +3934,285 @@ export class CombatEngine {
     }
   }
 
+  private disposeTracerObject(obj: THREE.Object3D) {
+    this.scene.remove(obj);
+    obj.traverse(child => {
+      if (child instanceof THREE.Mesh || child instanceof THREE.Line) {
+        child.geometry?.dispose();
+        if (Array.isArray(child.material)) child.material.forEach(m => m.dispose());
+        else child.material?.dispose();
+      }
+    });
+  }
+
   private updateBulletTracers(delta: number) {
+    const cinemaEnabled = this.settings.cinemaPunchVfx !== false;
+    const cinemaStyle: CinemaPunchStyle = this.settings.cinemaPunchStyle ?? 'realistic_3d';
+    const useMist = cinemaEnabled && (cinemaStyle === 'cinema_mist' || cinemaStyle === 'both');
+    const useRealistic = cinemaEnabled && (cinemaStyle === 'realistic_3d' || cinemaStyle === 'both');
+
     for (let i = this.bulletTracers.length - 1; i >= 0; i--) {
       const tracer = this.bulletTracers[i];
-      tracer.progress += delta * 120; // 120 m/s tracer speed
+      const speed = tracer.speed ?? 110;
+      tracer.age = (tracer.age ?? 0) + delta;
 
-      if (tracer.progress >= tracer.distance) {
-        this.scene.remove(tracer.line);
-        if ('geometry' in tracer.line && (tracer.line as THREE.Mesh).geometry) {
-          (tracer.line as THREE.Mesh).geometry.dispose();
+      // Animate Mach shock-cones, hit-wave rings, helix coils & bullet rifling spin on 3D projectiles
+      if (cinemaEnabled) {
+        if (tracer.spinBullet && tracer.line.children[0]) {
+          tracer.line.children[0].rotation.z += delta * 28;
         }
+        tracer.line.traverse(child => {
+          if (child.userData?.isWaveRing) {
+            child.rotation.z += delta * 18;
+            const pulse = 1 + Math.sin((tracer.age ?? 0) * 34 + (child.userData.ringIndex || 0)) * 0.16;
+            child.scale.setScalar(pulse);
+          } else if (child.userData?.isHitWave) {
+            child.rotation.z -= delta * 12;
+          }
+        });
+
+        tracer.mistAccum = (tracer.mistAccum ?? 0) + delta;
+        if (tracer.mistAccum >= 0.028 && this.cinemaMistManager) {
+          tracer.mistAccum = 0;
+          if (useMist) {
+            this.cinemaMistManager.spawnWakeMist(
+              tracer.line.position,
+              tracer.direction,
+              tracer.mistColor || '#f8fafc',
+              tracer.smokeColor || '#cbd5e1',
+              tracer.cinemaScale ?? 1.0
+            );
+          }
+          if (useRealistic && tracer.lightningTrail) {
+            this.cinemaMistManager.spawnLightningTrailSegment(
+              tracer.line.position,
+              tracer.direction,
+              tracer.lightningColor || tracer.waveColor || '#fde047',
+              '#ffffff',
+              Math.min(1.45, Math.max(0.75, (tracer.cinemaScale ?? 1.0) * 0.85)),
+              Math.random() < 0.35
+            );
+          }
+        }
+      }
+
+      const stepDist = speed * delta;
+      tracer.progress += stepDist;
+
+      let removeTracer = (tracer.age ?? 0) >= (tracer.maxAge ?? 1.4);
+
+      if (!removeTracer && tracer.homingActive && !tracer.homingBroken) {
+        if (tracer.isBotAttack) {
+          // Bot attack tracks player UNLESS player slides/dashes or moves >= 2.0m from lock point
+          const evadeRadius = tracer.evadeRadius ?? 2.0;
+          const playerEvaded =
+            this.slideTimer > 0 ||
+            this.superDashTimer > 0 ||
+            (tracer.targetLockPos ? this.playerPos.distanceTo(tracer.targetLockPos) >= evadeRadius : false);
+
+          if (playerEvaded) {
+            tracer.homingBroken = true;
+          } else {
+            const desiredPos = this.playerPos.clone().add(new THREE.Vector3(0, -0.2, 0));
+            const toTarget = desiredPos.clone().sub(tracer.line.position);
+            const distToTarget = toTarget.length();
+            if (distToTarget > 0.05) {
+              tracer.direction.lerp(toTarget.normalize(), 1 - Math.exp(-16 * delta)).normalize();
+            }
+            tracer.line.position.addScaledVector(tracer.direction, stepDist);
+            tracer.line.lookAt(tracer.line.position.clone().add(tracer.direction));
+
+            if (tracer.line.position.distanceTo(desiredPos) <= Math.max(1.05, stepDist * 0.65)) {
+              if (this.health > 0) {
+                this.damagePlayer(
+                  tracer.pendingDamage ?? 16,
+                  tracer.attackerName || 'Vanguard',
+                  tracer.weaponName || 'Tracked Strike',
+                  tracer.damageKind ?? 'normal'
+                );
+              }
+              if (cinemaEnabled && this.cinemaMistManager) {
+                this.cinemaMistManager.spawnImpactBurst(
+                  desiredPos,
+                  tracer.waveColor || '#fb7185',
+                  tracer.mistColor || '#fecdd3',
+                  0.95,
+                  true,
+                  {
+                    useMist,
+                    useShards: useRealistic,
+                    useLightning: useRealistic && Boolean(tracer.lightningTrail),
+                    secondaryColor: tracer.secondaryColor,
+                  }
+                );
+              }
+              removeTracer = true;
+            }
+          }
+        } else if (tracer.targetBotId) {
+          // Player attack tracks enemy bot UNLESS bot moves >= 2.0m away from initial lock
+          const bot = this.bots.find(b => b.id === tracer.targetBotId && b.isAlive);
+          if (!bot) {
+            tracer.homingBroken = true;
+          } else {
+            const evadeRadius = tracer.evadeRadius ?? 2.0;
+            if (tracer.targetLockPos && bot.pos.distanceTo(tracer.targetLockPos) >= evadeRadius) {
+              tracer.homingBroken = true;
+            } else {
+              const targetY = tracer.isHeadshot ? 1.56 : 1.08;
+              const desiredPos = bot.pos.clone().add(new THREE.Vector3(0, targetY, 0));
+              const toTarget = desiredPos.clone().sub(tracer.line.position);
+              const distToTarget = toTarget.length();
+              if (distToTarget > 0.05) {
+                tracer.direction.lerp(toTarget.normalize(), 1 - Math.exp(-20 * delta)).normalize();
+              }
+              tracer.line.position.addScaledVector(tracer.direction, stepDist);
+              tracer.line.lookAt(tracer.line.position.clone().add(tracer.direction));
+
+              if (tracer.line.position.distanceTo(desiredPos) <= Math.max(1.25, stepDist * 0.72)) {
+                const dmg = tracer.pendingDamage ?? 55;
+                const isHead = !!tracer.isHeadshot;
+                if (tracer.applyFrost) {
+                  bot.frozenTimer = Math.max(bot.frozenTimer, 1.4);
+                } else if (tracer.applyVoidHeal && this.health < 100) {
+                  this.health = Math.min(100, this.health + 8);
+                  this.callbacks.onHealthChanged(this.health, this.armor);
+                }
+
+                this.shotsHit += 1;
+                const applied = this.damageBot(bot, dmg, isHead, tracer.damageKind ?? 'normal');
+                this.totalDamage += applied;
+                soundEngine.playHitmarker(isHead);
+                this.callbacks.onHitmarker(isHead, applied);
+
+                if (cinemaEnabled && this.cinemaMistManager) {
+                  this.cinemaMistManager.spawnImpactBurst(
+                    desiredPos,
+                    tracer.waveColor || '#ffffff',
+                    tracer.mistColor || '#f8fafc',
+                    Math.min(1.8, (tracer.cinemaScale ?? 1.0) * 1.1),
+                    true,
+                    {
+                      useMist,
+                      useShards: useRealistic,
+                      useLightning: useRealistic && Boolean(tracer.lightningTrail),
+                      secondaryColor: tracer.secondaryColor,
+                    }
+                  );
+                }
+
+                if (this.operator.id === 'saitama' && this.worldSimulator) {
+                  const sTier = tracer.saitamaTier ?? 0;
+                  this.worldSimulator.onHeavyPunchThrown(
+                    desiredPos,
+                    tracer.direction.clone().multiplyScalar(85 * (1 + sTier * 0.2)),
+                    2.9 + sTier * 0.45
+                  );
+                }
+                removeTracer = true;
+              }
+            }
+          }
+        }
+      }
+
+      // Linear flight for non-homing or evaded projectiles
+      if (!removeTracer && (!tracer.homingActive || tracer.homingBroken)) {
+        tracer.line.position.addScaledVector(tracer.direction, stepDist);
+        tracer.line.lookAt(tracer.line.position.clone().add(tracer.direction));
+
+        if (tracer.isBotAttack && tracer.homingBroken && this.health > 0) {
+          const playerCenter = this.playerPos.clone().add(new THREE.Vector3(0, -0.25, 0));
+          if (this.slideTimer <= 0 && tracer.line.position.distanceTo(playerCenter) < 0.72) {
+            this.damagePlayer(
+              tracer.pendingDamage ?? 16,
+              tracer.attackerName || 'Vanguard',
+              tracer.weaponName || 'Strike',
+              tracer.damageKind ?? 'normal'
+            );
+            removeTracer = true;
+          }
+        }
+
+        if (!removeTracer && tracer.progress >= tracer.distance) {
+          if (cinemaEnabled && this.cinemaMistManager && tracer.progress < 72) {
+            this.cinemaMistManager.spawnImpactBurst(
+              tracer.line.position,
+              tracer.waveColor || '#fef08a',
+              tracer.mistColor || '#e2e8f0',
+              0.65,
+              false,
+              {
+                useMist,
+                useShards: useRealistic,
+                useLightning: useRealistic && Boolean(tracer.lightningTrail),
+                secondaryColor: tracer.secondaryColor,
+              }
+            );
+          }
+          removeTracer = true;
+        }
+      }
+
+      if (removeTracer) {
+        this.disposeTracerObject(tracer.line);
         this.bulletTracers.splice(i, 1);
-      } else {
-        tracer.line.position.copy(
-          tracer.origin.clone().add(tracer.direction.clone().multiplyScalar(tracer.progress))
-        );
       }
     }
   }
 
   public triggerKamehameha() {
     if (!this.isMatchRunning) return;
-    this.punchAnimTimer = 0.32;
+    this.punchAnimTimer = 0.38;
     this.abilitiesUsed += 1;
     this.kiEnergy = Math.max(0, this.kiEnergy - 20);
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
 
-    soundEngine.playKamehameha();
-    this.screenShake = 0.9;
     const forward = new THREE.Vector3();
     this.camera.getWorldDirection(forward);
+    const horizontalAim = forward.clone().setY(Math.max(-0.25, Math.min(0.45, forward.y))).normalize();
+
+    const startedCinematic = this.tryPlayHeroUltimateCinematic({
+      title: 'KAMEHAMEHA',
+      subtitle: 'Ka... Me... Ha... Me... HAAAAAAAA!!',
+      accentColor: '#38bdf8',
+      secondaryColor: '#e0f2fe',
+      regenColor: '#34d399',
+      voiceKey: 'kamehameha',
+      useFist: false,
+      style: 'kamehameha',
+      duration: 3.85,
+      aimDir: horizontalAim,
+    });
+
+    if (startedCinematic) {
+      return;
+    }
+
+    // Fallback instant release if another cinematic is already playing
+    soundEngine.playUltimatePhaseSfx(this.operator.id, 'release', 'kamehameha');
+    soundEngine.playUltimatePhaseSfx(this.operator.id, 'explosion', 'kamehameha');
+    soundEngine.playUltimateScreamVoice(this.operator.id, 'kamehameha');
+    this.screenShake = Math.max(this.screenShake, 1.35);
 
     this.worldSimulator?.onHeavyPunchThrown(
       this.playerPos.clone().addScaledVector(forward, 4.5),
-      forward.clone().multiplyScalar(96),
-      3.8
+      forward.clone().multiplyScalar(115),
+      4.4
     );
-
-    const beamGeo = new THREE.CylinderGeometry(0.65, 0.85, 34, 16);
-    const beamMat = new THREE.MeshBasicMaterial({
-      color: '#38bdf8',
-      transparent: true,
-      opacity: 0.95,
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 26), {
+      strikeCount: 10,
+      radius: 6.0,
+      customWaveColor: '#38bdf8',
     });
-    const beam = new THREE.Mesh(beamGeo, beamMat);
-    beam.position.copy(this.playerPos).addScaledVector(forward, 17);
-    beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), forward);
-    this.scene.add(beam);
-    setTimeout(() => {
-      this.scene.remove(beam);
-      beamGeo.dispose();
-      beamMat.dispose();
-    }, 550);
 
     const dmg = this.quadDamageTimer > 0 ? 480 : 240;
     this.bots.filter(b => b.isAlive).forEach(bot => {
       const toBot = bot.pos.clone().sub(this.playerPos);
-      if (toBot.length() < 36 && forward.angleTo(toBot) < 0.42) {
-        this.damageBot(bot, dmg, true);
-        this.callbacks.onHitmarker(true, dmg);
-        this.totalDamage += dmg;
+      if (toBot.length() < 36 && forward.angleTo(toBot) < 0.44) {
+        const applied = this.damageBot(bot, dmg, true, 'ultimate');
+        this.callbacks.onHitmarker(true, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
@@ -2984,10 +4223,21 @@ export class CombatEngine {
     this.punchAnimTimer = 0.35;
     this.abilitiesUsed += 1;
     this.kiEnergy = Math.max(0, this.kiEnergy - 30);
+    const startedCinematic = this.tryPlayHeroUltimateCinematic({
+      title: 'SPIRIT BOMB',
+      subtitle: 'Lend me your energy! Spirit Bomb!',
+      accentColor: '#38bdf8',
+      secondaryColor: '#fde047',
+      voiceKey: 'spirit_bomb',
+      useFist: false,
+    });
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+    if (startedCinematic) return;
 
     soundEngine.playKamehameha();
-    this.screenShake = 1.1;
+    soundEngine.playUltimateExplosion(1.15, 'plasma');
+    soundEngine.playCharacterUltimateVoice(this.operator.id, 'spirit_bomb');
+    this.screenShake = Math.max(this.screenShake, 1.2);
     const forward = new THREE.Vector3();
     this.camera.getWorldDirection(forward);
     const impactCenter = this.playerPos.clone().addScaledVector(forward, 12);
@@ -2997,6 +4247,12 @@ export class CombatEngine {
       forward.clone().multiplyScalar(115),
       4.5
     );
+    this.triggerHeroOmniClip(impactCenter, {
+      strikeCount: 12,
+      radius: 6.8,
+      isSerious: true,
+      customWaveColor: '#67e8f9',
+    });
 
     const orbGeo = new THREE.SphereGeometry(1.5, 18, 18);
     const orbMat = new THREE.MeshBasicMaterial({
@@ -3030,9 +4286,9 @@ export class CombatEngine {
     const dmg = this.quadDamageTimer > 0 ? 640 : 320;
     this.bots.filter(b => b.isAlive).forEach(bot => {
       if (bot.pos.distanceTo(impactCenter) < 16) {
-        this.damageBot(bot, dmg, true);
-        this.callbacks.onHitmarker(true, dmg);
-        this.totalDamage += dmg;
+        const applied = this.damageBot(bot, dmg, true, 'ultimate');
+        this.callbacks.onHitmarker(true, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
@@ -3040,9 +4296,134 @@ export class CombatEngine {
 
   // --- Superman Flight, Sonic Boom, Super-Speed Dash, Super-Breath, Thermal Overload & Cape Cloth ---
 
+  private spawnSeriousFartCloud(isMajorBlast: boolean = true) {
+    const tier = this.getSaitamaTerraTier();
+    const cloud = new THREE.Group();
+    const forward = new THREE.Vector3();
+    this.camera.getWorldDirection(forward);
+    const backDir = forward.clone().negate().normalize();
+
+    const coreColor = tier >= 4 ? '#bbf7d0' : tier >= 2 ? '#a3e635' : '#fef08a';
+    const rimColor = tier >= 3 ? '#38bdf8' : '#84cc16';
+
+    const puffCount = isMajorBlast ? 5 : 2;
+    for (let i = 0; i < puffCount; i++) {
+      const r = (isMajorBlast ? 0.42 : 0.24) + Math.random() * 0.22;
+      const mesh = new THREE.Mesh(
+        new THREE.SphereGeometry(r, 10, 10),
+        new THREE.MeshBasicMaterial({
+          color: i % 2 === 0 ? coreColor : rimColor,
+          transparent: true,
+          opacity: isMajorBlast ? 0.72 : 0.55,
+          depthWrite: false,
+        })
+      );
+      mesh.position.set(
+        (Math.random() - 0.5) * 0.55,
+        (Math.random() - 0.5) * 0.45,
+        (Math.random() - 0.5) * 0.55
+      );
+      cloud.add(mesh);
+    }
+
+    if (isMajorBlast) {
+      const shock = new THREE.Mesh(
+        new THREE.RingGeometry(0.45, 0.95, 20),
+        new THREE.MeshBasicMaterial({
+          color: '#bef264',
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.78,
+          depthWrite: false,
+        })
+      );
+      shock.lookAt(forward);
+      cloud.add(shock);
+    }
+
+    cloud.position
+      .copy(this.playerPos)
+      .add(new THREE.Vector3(0, -0.7, 0))
+      .addScaledVector(backDir, 0.75);
+    this.scene.add(cloud);
+
+    const vel = backDir.multiplyScalar(isMajorBlast ? 14 : 7.5);
+    vel.y -= isMajorBlast ? 1.5 : 0.5;
+    const maxLife = isMajorBlast ? 0.65 : 0.42;
+    this.fartClouds.push({ mesh: cloud, vel, life: maxLife, maxLife });
+  }
+
+  private updateFartClouds(delta: number) {
+    for (let i = this.fartClouds.length - 1; i >= 0; i--) {
+      const c = this.fartClouds[i];
+      c.life -= delta;
+      c.mesh.position.addScaledVector(c.vel, delta);
+      const t = 1 - Math.max(0, c.life) / c.maxLife;
+      c.mesh.scale.setScalar(1 + t * 2.1);
+      c.mesh.traverse(obj => {
+        if (obj instanceof THREE.Mesh) {
+          const mat = obj.material as THREE.MeshBasicMaterial;
+          mat.opacity = Math.max(0, (1 - t) * 0.7);
+        }
+      });
+      if (c.life <= 0) {
+        this.disposeSpellObject(c.mesh);
+        this.fartClouds.splice(i, 1);
+      }
+    }
+  }
+
   public toggleFlight() {
     if (!this.isMatchRunning) return;
-    this.isFlying = !this.isFlying;
+    const isSaitama = this.operator.id === 'saitama';
+    const nextFlying = !this.isFlying;
+
+    if (this.operator.id === 'silvester_jais' && nextFlying) {
+      this.transformJaisIntoPower('skin_jais_omni_flight', '1. Omni-Flight Sovereign', '#38bdf8');
+    }
+
+    if (isSaitama && nextFlying) {
+      this.callbacks.onPowerUpActive('SERIOUS FART SPACE PROPULSION!', 2.2);
+      this.isFlying = true;
+      this.callbacks.onFlightChanged?.(true);
+      this.abilitiesUsed += 1;
+      this.fartPropulsionTimer = 1.2;
+
+      const forward = new THREE.Vector3();
+      this.camera.getWorldDirection(forward);
+      if (forward.lengthSq() < 1e-4) forward.set(0, 0, -1);
+      forward.normalize();
+
+      if (this.isGrounded) {
+        this.playerPos.y += 1.5;
+        this.isGrounded = false;
+      }
+      this.playerVelocity.y = 9.5;
+      this.playerVelocity.addScaledVector(forward, 8.5);
+      this.screenShake = Math.max(this.screenShake, 0.72);
+      soundEngine.playSeriousFartPropulsion(true);
+      this.spawnSeriousFartCloud(true);
+      this.spawnSonicBoomRing();
+
+      // Sonic propulsion blast pushes & damages nearby enemies behind Saitama
+      const blastBack = forward.clone().negate();
+      this.worldSimulator?.onHeavyPunchThrown(
+        this.playerPos.clone().addScaledVector(blastBack, 1.5),
+        blastBack.multiplyScalar(75),
+        2.6
+      );
+      this.bots.filter(b => b.isAlive).forEach(bot => {
+        const d = bot.pos.distanceTo(this.playerPos);
+        if (d < 8.5) {
+          const push = bot.pos.clone().sub(this.playerPos).setY(0).normalize();
+          bot.pos.addScaledVector(push, 4.5);
+          this.damageBot(bot, 140, false);
+        }
+      });
+      return;
+    }
+
+    this.isFlying = nextFlying;
     this.callbacks.onFlightChanged?.(this.isFlying);
     soundEngine.playUIClick('tab');
 
@@ -3070,6 +4451,11 @@ export class CombatEngine {
     this.superDashTimer = 0.28;
     soundEngine.playSonicBoom();
     this.spawnSonicBoomRing();
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 16), {
+      strikeCount: 7,
+      radius: 5.0,
+      useFists: true,
+    });
     this.screenShake = Math.max(this.screenShake, 0.5);
   }
 
@@ -3085,6 +4471,12 @@ export class CombatEngine {
     const forward = new THREE.Vector3();
     this.camera.getWorldDirection(forward);
     const origin = this.playerPos.clone().addScaledVector(forward, 1.2);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 18), {
+      strikeCount: 8,
+      radius: 5.2,
+      customWaveColor: '#a5f3fc',
+      customFistColor: '#38bdf8',
+    });
 
     // Swirling translucent icy Arctic Breath cone
     const coneGeo = new THREE.ConeGeometry(3.4, 15, 20, 1, true);
@@ -3156,12 +4548,28 @@ export class CombatEngine {
     }
     if (this.kiEnergy < 45) return;
 
+    if (this.tryTriggerDuelClashOnUlt('#ef4444')) {
+      this.abilitiesUsed += 1;
+      this.kiEnergy = Math.max(0, this.kiEnergy - 45);
+      this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+      return;
+    }
+
+    const startedCinematic = this.tryPlayHeroUltimateCinematic({
+      title: 'ORBITAL HEAT VISION & SOLAR FLARE',
+      subtitle: 'Skybound laser sweep into solar detonation!',
+      accentColor: '#fef08a',
+      secondaryColor: '#ef4444',
+      useFist: false,
+    });
+
     this.abilitiesUsed += 1;
     this.kiEnergy = Math.max(0, this.kiEnergy - 45);
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
 
+    this.thermalDuelDamageCap = 15;
     this.isThermalOverload = true;
-    this.thermalOverloadTimer = 4.5;
+    this.thermalOverloadTimer = startedCinematic ? 7.8 : 4.5;
     this.thermalTickAccum = 0;
     this.thermalScorchAccum = 0;
 
@@ -3183,6 +4591,18 @@ export class CombatEngine {
 
     this.createThermalBeamRig();
     soundEngine.playThermalOverload(true);
+    if (!startedCinematic) {
+      soundEngine.playCharacterUltimateVoice(this.operator.id, 'super');
+    }
+    const forward = new THREE.Vector3();
+    this.camera.getWorldDirection(forward);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 22), {
+      strikeCount: 12,
+      radius: 6.5,
+      isSerious: true,
+      customWaveColor: '#ef4444',
+      customFistColor: '#fbbf24',
+    });
     this.callbacks.onThermalOverloadChanged?.(true);
     this.callbacks.onPowerUpActive('THERMAL OVERLOAD (SWEEP TO BURN)', 4.5);
   }
@@ -3361,13 +4781,25 @@ export class CombatEngine {
         const beamHit = new THREE.Vector3();
         const nearImpact = bot.pos.distanceTo(impactPoint) < 3.5;
         if (nearImpact || raycaster.ray.intersectBox(botBox, beamHit)) {
-          bot.armor = 0; // Strip armor cleanly
-          bot.pos.addScaledVector(raycaster.ray.direction, 0.45);
-          this.damageBot(bot, dmg, true);
-          this.callbacks.onHitmarker(true, dmg);
-          this.totalDamage += dmg;
-          this.shotsHit += 1;
-          soundEngine.playHitmarker(true);
+          if (this.gameMode === 'duel_1v1') {
+            if (this.thermalDuelDamageCap <= 0) return;
+            bot.pos.addScaledVector(raycaster.ray.direction, 0.45);
+            const tickDmg = Math.min(3, this.thermalDuelDamageCap);
+            const applied = this.damageBot(bot, tickDmg, false, 'normal');
+            this.thermalDuelDamageCap = Math.max(0, this.thermalDuelDamageCap - applied);
+            this.callbacks.onHitmarker(false, applied);
+            this.totalDamage += applied;
+            this.shotsHit += 1;
+            soundEngine.playHitmarker(false);
+          } else {
+            bot.armor = 0; // Strip armor cleanly
+            bot.pos.addScaledVector(raycaster.ray.direction, 0.45);
+            const applied = this.damageBot(bot, dmg, true, 'skill');
+            this.callbacks.onHitmarker(true, applied);
+            this.totalDamage += applied;
+            this.shotsHit += 1;
+            soundEngine.playHitmarker(true);
+          }
         }
       });
     }
@@ -3444,6 +4876,7 @@ export class CombatEngine {
     const basePos = this.playerMesh.userData?.capeBasePos as Float32Array | undefined;
     if (!cape || !basePos) return;
 
+    const isSaitamaV2 = Boolean(this.playerMesh.userData?.isSaitamaV2);
     const posAttr = cape.geometry.attributes.position as THREE.BufferAttribute;
     const time = this.clock.getElapsedTime();
     const speed = this.playerVelocity.length();
@@ -3457,17 +4890,29 @@ export class CombatEngine {
       const by = basePos[i * 3 + 1];
       const bz = basePos[i * 3 + 2];
 
-      // Top collar stays fastened; hem billows while preserving sculptural deep pleats
-      const pinWeight = THREE.MathUtils.clamp((0.55 - by) / 1.12, 0, 1);
-      const flutter = Math.sin(time * waveFreq + by * 3.4 + bx * 2.8) * waveAmp * pinWeight;
-      const edgeRipple = Math.cos(time * (waveFreq * 0.68) + bx * 4.2) * (waveAmp * 0.3) * pinWeight;
+      if (isSaitamaV2) {
+        // Rightward wind sweep (-X in back view) + subtle flutter, locked behind analytic torso/shoulder clearance shell
+        const hang = THREE.MathUtils.clamp((0.59 - by) / 1.18, 0, 1);
+        const flutter = Math.sin(time * waveFreq + by * 3.2 - bx * 2.5) * (waveAmp * 0.9) * hang;
+        const edgeRipple = Math.cos(time * (waveFreq * 0.65) + bx * 3.8) * (waveAmp * 0.32) * hang;
+        const rightGust = -0.055 * (0.55 + 0.45 * Math.sin(time * 2.3 + by * 1.9)) * Math.pow(hang, 1.1);
+        const nx = bx + rightGust - billowBack * 0.22 * hang + edgeRipple * 0.25;
+        const ny = by + Math.max(0, -edgeRipple * 0.2) * hang;
+        const nz = enforceSaitamaCapeClearance(nx, ny, bz - billowBack * 0.85 * hang + flutter);
+        posAttr.setXYZ(i, nx, ny, nz);
+      } else {
+        // Top collar stays fastened; hem billows while preserving sculptural deep pleats
+        const pinWeight = THREE.MathUtils.clamp((0.55 - by) / 1.12, 0, 1);
+        const flutter = Math.sin(time * waveFreq + by * 3.4 + bx * 2.8) * waveAmp * pinWeight;
+        const edgeRipple = Math.cos(time * (waveFreq * 0.68) + bx * 4.2) * (waveAmp * 0.3) * pinWeight;
 
-      posAttr.setXYZ(
-        i,
-        bx + edgeRipple * 0.22 - billowBack * 0.14 * pinWeight,
-        by,
-        bz - billowBack * pinWeight + flutter
-      );
+        posAttr.setXYZ(
+          i,
+          bx + edgeRipple * 0.22 - billowBack * 0.14 * pinWeight,
+          by,
+          bz - billowBack * pinWeight + flutter
+        );
+      }
     }
     posAttr.needsUpdate = true;
     cape.geometry.computeVertexNormals();
@@ -3547,6 +4992,11 @@ export class CombatEngine {
       forward.clone().multiplyScalar(82),
       3.0
     );
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 20), {
+      strikeCount: 8,
+      radius: 5.6,
+      customWaveColor: elProfile.tracerHex,
+    });
 
     // Vaporize incoming enemy spells & tracers within 20m
     for (let i = this.witchSpells.length - 1; i >= 0; i--) {
@@ -3630,12 +5080,17 @@ export class CombatEngine {
     soundEngine.playAetherBarrier();
 
     const shieldGain = this.currentMagicElement === 'frost' ? 60 : 45;
-    this.armor = Math.min(100, this.armor + shieldGain);
+    if (this.gameMode !== 'duel_1v1') {
+      this.armor = Math.min(100, this.armor + shieldGain);
+    }
     this.health = Math.min(100, this.health + 15);
     this.playerBurnTimer = 0;
     this.playerWaterSlowTimer = 0;
     this.callbacks.onHealthChanged(this.health, this.armor);
-    this.callbacks.onPowerUpActive(`ELEMENTAL WARD (+${shieldGain} SHIELD)`, 3.0);
+    this.callbacks.onPowerUpActive(
+      this.gameMode === 'duel_1v1' ? 'ELEMENTAL WARD (+15 HP)' : `ELEMENTAL WARD (+${shieldGain} SHIELD)`,
+      3.0
+    );
 
     const elProfile = MAXWELL_ELEMENT_PROFILES[this.currentMagicElement];
     const domeGeo = new THREE.IcosahedronGeometry(1.55, 1);
@@ -3673,9 +5128,22 @@ export class CombatEngine {
     if (!this.isMatchRunning || this.kiEnergy < manaCost) return;
     this.kiEnergy = Math.max(0, this.kiEnergy - manaCost);
     this.abilitiesUsed += 1;
+    const startedCinematic = this.tryPlayHeroUltimateCinematic({
+      title: 'THE AETHER — ARCANE NOVA',
+      subtitle: 'Reality bends to the Astral Veil!',
+      accentColor: '#a855f7',
+      secondaryColor: '#fde047',
+      useFist: false,
+    });
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+    if (startedCinematic) {
+      this.callbacks.onPowerUpActive('ARCANE NOVA: FIVE ELEMENTS!', 3.2);
+      return;
+    }
     soundEngine.playArcaneNova();
-    this.screenShake = Math.max(this.screenShake, 1.25);
+    soundEngine.playUltimateExplosion(1.1, 'void');
+    soundEngine.playCharacterUltimateVoice(this.operator.id, 'super');
+    this.screenShake = Math.max(this.screenShake, 1.35);
 
     const elProfile = MAXWELL_ELEMENT_PROFILES[this.currentMagicElement];
     const forward = new THREE.Vector3();
@@ -3685,6 +5153,12 @@ export class CombatEngine {
       forward.clone().multiplyScalar(125),
       4.8
     );
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 24), {
+      strikeCount: 12,
+      radius: 6.8,
+      isSerious: true,
+      customWaveColor: elProfile.tracerHex,
+    });
 
     const novaMult =
       this.currentMagicElement === 'fire' || this.currentMagicElement === 'void' ? 1.25 : 1.0;
@@ -3700,9 +5174,9 @@ export class CombatEngine {
         if (this.currentMagicElement === 'frost') {
           bot.frozenTimer = Math.max(bot.frozenTimer, 4.5);
         }
-        this.damageBot(bot, dmg, true);
-        this.callbacks.onHitmarker(true, dmg);
-        this.totalDamage += dmg;
+        const applied = this.damageBot(bot, dmg, true, 'ultimate');
+        this.callbacks.onHitmarker(true, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
@@ -3728,6 +5202,13 @@ export class CombatEngine {
     const origin = this.playerPos.clone().add(new THREE.Vector3(0, -0.9, 0));
     this.spawnSigilRing(origin, '#fbbf24', 14, 520);
     this.spawnSigilRing(origin.clone().add(new THREE.Vector3(0, 0.35, 0)), '#ef4444', 10, 440);
+    const forward = new THREE.Vector3();
+    this.camera.getWorldDirection(forward);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 18), {
+      strikeCount: 8,
+      radius: 5.5,
+      useFists: true,
+    });
 
     for (let i = this.witchSpells.length - 1; i >= 0; i--) {
       if (this.witchSpells[i].pos.distanceTo(this.playerPos) <= 18) {
@@ -3764,6 +5245,13 @@ export class CombatEngine {
 
     this.worldSimulator?.onHeavyPunchThrown(impactCenter, forward.clone().multiplyScalar(110), 4.2);
     this.spawnSigilRing(impactCenter.clone().setY(impactCenter.y - 0.6), '#fde047', 12, 460);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 24), {
+      strikeCount: 10,
+      radius: 5.8,
+      isSerious: true,
+      useFists: true,
+      customFistColor: '#dc2626',
+    });
 
     const dmg = this.quadDamageTimer > 0 ? 520 : 260;
     this.bots.filter(b => b.isAlive).forEach(bot => {
@@ -3783,9 +5271,21 @@ export class CombatEngine {
     this.kiEnergy = Math.max(0, this.kiEnergy - 50);
     this.abilitiesUsed += 1;
     this.punchAnimTimer = 0.35;
+    const startedCinematic = this.tryPlayHeroUltimateCinematic({
+      title: 'HELLFIRE WAVE-MOTION CANNON',
+      subtitle: 'King Engine at maximum roar!',
+      accentColor: '#f97316',
+      secondaryColor: '#fde047',
+      useFist: false,
+    });
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+    if (startedCinematic) {
+      this.callbacks.onPowerUpActive('HELLFIRE WAVE-MOTION CANNON!', 3.2);
+      return;
+    }
     soundEngine.playKingEngine(true);
     soundEngine.playKamehameha();
+    soundEngine.playCharacterUltimateVoice(this.operator.id, 'super');
     this.screenShake = Math.max(this.screenShake, 1.35);
 
     const forward = new THREE.Vector3();
@@ -3795,6 +5295,12 @@ export class CombatEngine {
       forward.clone().multiplyScalar(130),
       4.8
     );
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 28), {
+      strikeCount: 12,
+      radius: 6.8,
+      isSerious: true,
+      customWaveColor: '#ef4444',
+    });
 
     const beamGeo = new THREE.CylinderGeometry(0.95, 1.2, 34, 16);
     const beamMat = new THREE.MeshBasicMaterial({
@@ -3818,9 +5324,9 @@ export class CombatEngine {
     this.bots.filter(b => b.isAlive).forEach(bot => {
       const toBot = bot.pos.clone().sub(this.playerPos);
       if (toBot.length() < 34 && forward.angleTo(toBot) < 0.5) {
-        this.damageBot(bot, dmg, true);
-        this.callbacks.onHitmarker(true, dmg);
-        this.totalDamage += dmg;
+        const applied = this.damageBot(bot, dmg, true, 'ultimate');
+        this.callbacks.onHitmarker(true, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
@@ -3867,6 +5373,13 @@ export class CombatEngine {
     const origin = this.playerPos.clone().add(new THREE.Vector3(0, -0.8, 0));
     this.spawnSigilRing(origin, '#facc15', 14, 480);
     this.spawnSigilRing(origin.clone().add(new THREE.Vector3(0, 0.9, 0)), '#ef4444', 11, 440);
+    const forward = new THREE.Vector3();
+    this.camera.getWorldDirection(forward);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 18), {
+      strikeCount: 9,
+      radius: 5.4,
+      useFists: true,
+    });
 
     const dmg = this.quadDamageTimer > 0 ? 400 : 200;
     this.bots.filter(b => b.isAlive).forEach(bot => {
@@ -3889,9 +5402,21 @@ export class CombatEngine {
     this.kiEnergy = Math.max(0, this.kiEnergy - 50);
     this.abilitiesUsed += 1;
     this.punchAnimTimer = 0.35;
+    const startedCinematic = this.tryPlayHeroUltimateCinematic({
+      title: 'SPEED FORCE TORNADO',
+      subtitle: 'Mach vortex lifting foes into the sky!',
+      accentColor: '#facc15',
+      secondaryColor: '#38bdf8',
+      useFist: false,
+    });
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+    if (startedCinematic) {
+      this.callbacks.onPowerUpActive('SPEED FORCE TORNADO!', 3.2);
+      return;
+    }
     soundEngine.playFlashSpeed();
     soundEngine.playShazamThunder();
+    soundEngine.playCharacterUltimateVoice(this.operator.id, 'super');
     this.screenShake = Math.max(this.screenShake, 1.3);
 
     const forward = new THREE.Vector3();
@@ -3902,13 +5427,19 @@ export class CombatEngine {
       4.6
     );
     this.spawnSigilRing(this.playerPos.clone().add(new THREE.Vector3(0, -0.8, 0)), '#fde047', 18, 560);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 24), {
+      strikeCount: 13,
+      radius: 6.5,
+      isSerious: true,
+      useFists: true,
+    });
 
     const dmg = this.quadDamageTimer > 0 ? 880 : 440;
     this.bots.filter(b => b.isAlive).forEach(bot => {
       if (bot.pos.distanceTo(this.playerPos) <= 22) {
-        this.damageBot(bot, dmg, true);
-        this.callbacks.onHitmarker(true, dmg);
-        this.totalDamage += dmg;
+        const applied = this.damageBot(bot, dmg, true, 'ultimate');
+        this.callbacks.onHitmarker(true, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
@@ -3926,7 +5457,9 @@ export class CombatEngine {
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
     soundEngine.playLanternConstruct();
 
-    this.armor = Math.min(100, this.armor + 55);
+    if (this.gameMode !== 'duel_1v1') {
+      this.armor = Math.min(100, this.armor + 55);
+    }
     this.health = Math.min(100, this.health + 20);
     this.playerBurnTimer = 0;
     this.playerWaterSlowTimer = 0;
@@ -3977,6 +5510,11 @@ export class CombatEngine {
     impactCenter.y = Math.max(groundY + 0.5, impactCenter.y);
 
     this.worldSimulator?.onHeavyPunchThrown(impactCenter, forward.clone().multiplyScalar(105), 4.0);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 20), {
+      strikeCount: 9,
+      radius: 5.5,
+      useFists: true,
+    });
 
     const meteorGeo = new THREE.DodecahedronGeometry(1.4, 0);
     const meteorMat = new THREE.MeshBasicMaterial({
@@ -4022,9 +5560,21 @@ export class CombatEngine {
     this.kiEnergy = Math.max(0, this.kiEnergy - 50);
     this.abilitiesUsed += 1;
     this.punchAnimTimer = 0.35;
+    const startedCinematic = this.tryPlayHeroUltimateCinematic({
+      title: 'EMERALD DEEP-SPACE PRISON',
+      subtitle: 'Power-ring cages & central battery implosion!',
+      accentColor: '#22c55e',
+      secondaryColor: '#86efac',
+      useFist: false,
+    });
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+    if (startedCinematic) {
+      this.callbacks.onPowerUpActive('EMERALD PRISON!', 3.2);
+      return;
+    }
     soundEngine.playLanternConstruct();
     soundEngine.playKamehameha();
+    soundEngine.playCharacterUltimateVoice(this.operator.id, 'super');
     this.screenShake = Math.max(this.screenShake, 1.15);
 
     const forward = new THREE.Vector3();
@@ -4034,6 +5584,12 @@ export class CombatEngine {
       forward.clone().multiplyScalar(118),
       4.4
     );
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 26), {
+      strikeCount: 12,
+      radius: 6.4,
+      isSerious: true,
+      customWaveColor: '#4ade80',
+    });
 
     const beamGeo = new THREE.CylinderGeometry(0.6, 0.8, 32, 16);
     const beamMat = new THREE.MeshBasicMaterial({
@@ -4055,9 +5611,9 @@ export class CombatEngine {
     this.bots.filter(b => b.isAlive).forEach(bot => {
       const toBot = bot.pos.clone().sub(this.playerPos);
       if (toBot.length() < 34 && forward.angleTo(toBot) < 0.45) {
-        this.damageBot(bot, dmg, true);
-        this.callbacks.onHitmarker(true, dmg);
-        this.totalDamage += dmg;
+        const applied = this.damageBot(bot, dmg, true, 'ultimate');
+        this.callbacks.onHitmarker(true, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
@@ -4112,6 +5668,11 @@ export class CombatEngine {
     strikeCenter.y = groundY;
 
     this.worldSimulator?.onHeavyPunchThrown(strikeCenter, forward.clone().multiplyScalar(100), 3.8);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 20), {
+      strikeCount: 8,
+      radius: 5.2,
+      customWaveColor: '#fde047',
+    });
     this.spawnSkyLightningPillar(strikeCenter, '#fde047', 0.85, 480);
     this.spawnSigilRing(strikeCenter.clone().add(new THREE.Vector3(0, 0.2, 0)), '#fef08a', 11, 460);
 
@@ -4132,11 +5693,25 @@ export class CombatEngine {
     this.kiEnergy = Math.max(0, this.kiEnergy - 50);
     this.abilitiesUsed += 1;
     this.punchAnimTimer = 0.35;
+    const startedCinematic = this.tryPlayHeroUltimateCinematic({
+      title: 'THE POWER OF SHAZAM',
+      subtitle: 'The living lightning strikes!',
+      accentColor: '#facc15',
+      secondaryColor: '#38bdf8',
+      useFist: false,
+    });
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+    if (startedCinematic) {
+      this.callbacks.onPowerUpActive('SHAZAM!!', 3.2);
+      return;
+    }
     soundEngine.playShazamThunder();
+    soundEngine.playCharacterUltimateVoice(this.operator.id, 'super');
     this.screenShake = Math.max(this.screenShake, 1.45);
 
-    this.armor = Math.min(100, this.armor + 25);
+    if (this.gameMode !== 'duel_1v1') {
+      this.armor = Math.min(100, this.armor + 25);
+    }
     this.callbacks.onHealthChanged(this.health, this.armor);
 
     const forward = new THREE.Vector3();
@@ -4146,6 +5721,12 @@ export class CombatEngine {
       forward.clone().multiplyScalar(130),
       4.9
     );
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 24), {
+      strikeCount: 12,
+      radius: 6.4,
+      isSerious: true,
+      useFists: true,
+    });
 
     const groundY = this.worldSimulator ? this.worldSimulator.getGroundHeightAt(this.playerPos.x, this.playerPos.z) : 0;
     const baseStrike = new THREE.Vector3(this.playerPos.x, groundY, this.playerPos.z);
@@ -4164,13 +5745,13 @@ export class CombatEngine {
     const dmg = this.quadDamageTimer > 0 ? 900 : 450;
     this.bots.filter(b => b.isAlive).forEach(bot => {
       if (bot.pos.distanceTo(this.playerPos) <= 22) {
-        this.damageBot(bot, dmg, true);
-        this.callbacks.onHitmarker(true, dmg);
-        this.totalDamage += dmg;
+        const applied = this.damageBot(bot, dmg, true, 'ultimate');
+        this.callbacks.onHitmarker(true, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
-    this.callbacks.onPowerUpActive('SHAZAM! THUNDERFALL (+25 ARMOR)', 3.2);
+    this.callbacks.onPowerUpActive('SHAZAM! THUNDERFALL!', 3.2);
   }
 
   // =========================================================================
@@ -4194,6 +5775,11 @@ export class CombatEngine {
       forward.clone().multiplyScalar(92),
       3.5
     );
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 22), {
+      strikeCount: 8,
+      radius: 5.0,
+      useFists: true,
+    });
 
     const hammerGeo = new THREE.BoxGeometry(0.55, 0.36, 0.8);
     const hammerMat = new THREE.MeshBasicMaterial({ color: '#7dd3fc' });
@@ -4243,6 +5829,11 @@ export class CombatEngine {
     const groundY = this.worldSimulator ? this.worldSimulator.getGroundHeightAt(this.playerPos.x, this.playerPos.z) : 0;
     const slamPos = new THREE.Vector3(this.playerPos.x, groundY + 0.15, this.playerPos.z);
     this.worldSimulator?.onHeavyPunchThrown(slamPos, new THREE.Vector3(0, -110, 0), 4.2);
+    this.triggerHeroOmniClip(this.playerPos.clone(), {
+      strikeCount: 9,
+      radius: 6.0,
+      useFists: true,
+    });
     this.spawnSigilRing(slamPos, '#38bdf8', 15, 520);
     this.spawnSigilRing(slamPos.clone().add(new THREE.Vector3(0, 0.3, 0)), '#e0f2fe', 11, 440);
 
@@ -4264,12 +5855,27 @@ export class CombatEngine {
     this.kiEnergy = Math.max(0, this.kiEnergy - 50);
     this.abilitiesUsed += 1;
     this.punchAnimTimer = 0.35;
+    const startedCinematic = this.tryPlayHeroUltimateCinematic({
+      title: 'BIFROST ODINFORCE STORM',
+      subtitle: 'Feel the wrath of Asgard!',
+      accentColor: '#38bdf8',
+      secondaryColor: '#fef08a',
+      useFist: false,
+    });
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+    if (startedCinematic) {
+      this.callbacks.onPowerUpActive('BIFROST ODINFORCE STORM!', 3.4);
+      return;
+    }
     soundEngine.playShazamThunder();
     soundEngine.playThorMjolnir();
-    this.screenShake = Math.max(this.screenShake, 1.5);
+    soundEngine.playUltimateExplosion(1.2, 'thunder');
+    soundEngine.playCharacterUltimateVoice(this.operator.id, 'super');
+    this.screenShake = Math.max(this.screenShake, 1.55);
 
-    this.armor = Math.min(100, this.armor + 25);
+    if (this.gameMode !== 'duel_1v1') {
+      this.armor = Math.min(100, this.armor + 25);
+    }
     this.health = Math.min(100, this.health + 25);
     this.callbacks.onHealthChanged(this.health, this.armor);
 
@@ -4279,6 +5885,12 @@ export class CombatEngine {
     const center = new THREE.Vector3(this.playerPos.x, groundY, this.playerPos.z);
 
     this.worldSimulator?.onHeavyPunchThrown(center, forward.clone().multiplyScalar(135), 5.0);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 24), {
+      strikeCount: 12,
+      radius: 7.0,
+      isSerious: true,
+      useFists: true,
+    });
     this.spawnSkyLightningPillar(center, '#38bdf8', 2.4, 620);
     this.spawnSkyLightningPillar(center, '#fef08a', 1.0, 560);
     this.spawnSigilRing(center.clone().add(new THREE.Vector3(0, 0.2, 0)), '#38bdf8', 20, 620);
@@ -4286,9 +5898,9 @@ export class CombatEngine {
     const dmg = this.quadDamageTimer > 0 ? 960 : 480;
     this.bots.filter(b => b.isAlive).forEach(bot => {
       if (bot.pos.distanceTo(this.playerPos) <= 24) {
-        this.damageBot(bot, dmg, true);
-        this.callbacks.onHitmarker(true, dmg);
-        this.totalDamage += dmg;
+        const applied = this.damageBot(bot, dmg, true, 'ultimate');
+        this.callbacks.onHitmarker(true, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
@@ -4302,6 +5914,7 @@ export class CombatEngine {
   // Power #2: Chronos Time-Freeze
   public triggerSilvesterTimeFreeze() {
     if (!this.isMatchRunning || this.kiEnergy < 15) return;
+    this.transformJaisIntoPower('skin_jais_time_freeze', '2. Chronos Time-Freeze', '#a855f7');
     this.kiEnergy = Math.max(0, this.kiEnergy - 15);
     this.abilitiesUsed += 1;
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
@@ -4331,6 +5944,7 @@ export class CombatEngine {
   // Power #3: Black Hole Singularity
   public triggerSilvesterSingularity() {
     if (!this.isMatchRunning || this.kiEnergy < 20) return;
+    this.transformJaisIntoPower('skin_jais_singularity', '3. Black Hole Singularity', '#d946ef');
     this.kiEnergy = Math.max(0, this.kiEnergy - 20);
     this.abilitiesUsed += 1;
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
@@ -4396,6 +6010,7 @@ export class CombatEngine {
   // Power #4: Celestial Meteor Rain
   public triggerSilvesterMeteorRain() {
     if (!this.isMatchRunning || this.kiEnergy < 20) return;
+    this.transformJaisIntoPower('skin_jais_meteor_rain', '4. Celestial Meteor Rain', '#f97316');
     this.kiEnergy = Math.max(0, this.kiEnergy - 20);
     this.abilitiesUsed += 1;
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
@@ -4465,6 +6080,7 @@ export class CombatEngine {
   // Power #5: Divine Overdrive (4x DMG + Hyper-Speed + Full Restore)
   public triggerSilvesterDivineOverdrive() {
     if (!this.isMatchRunning || this.kiEnergy < 25) return;
+    this.transformJaisIntoPower('skin_jais_divine_overdrive', '5. Divine Overdrive (4x)', '#facc15');
     this.kiEnergy = Math.max(0, this.kiEnergy - 25);
     this.abilitiesUsed += 1;
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
@@ -4474,26 +6090,31 @@ export class CombatEngine {
     this.quadDamageTimer = 14;
     this.speedBoostTimer = 14;
     this.health = 100;
-    this.armor = 100;
+    if (this.gameMode !== 'duel_1v1') {
+      this.armor = 100;
+    }
     this.playerBurnTimer = 0;
     this.playerWaterSlowTimer = 0;
-    this.callbacks.onHealthChanged(100, 100);
+    this.callbacks.onHealthChanged(100, this.armor);
 
     const groundY = this.worldSimulator ? this.worldSimulator.getGroundHeightAt(this.playerPos.x, this.playerPos.z) : 0;
     this.spawnSigilRing(new THREE.Vector3(this.playerPos.x, groundY + 0.3, this.playerPos.z), '#fde047', 14, 520);
     this.spawnSigilRing(new THREE.Vector3(this.playerPos.x, groundY + 1.0, this.playerPos.z), '#38bdf8', 11, 520);
-    this.callbacks.onPowerUpActive('5. DIVINE OVERDRIVE (4X DMG + MAX HP/ARMOR)!', 3.4);
+    this.callbacks.onPowerUpActive('5. DIVINE OVERDRIVE (4X DMG + MAX HP)!', 3.4);
   }
 
   // Power #6: Astral Mirror Cloak (+75 Armor, +35 HP, Projectiles Cleared)
   public triggerSilvesterMirrorCloak() {
     if (!this.isMatchRunning || this.kiEnergy < 15) return;
+    this.transformJaisIntoPower('skin_jais_mirror_cloak', '6. Astral Mirror Cloak', '#10b981');
     this.kiEnergy = Math.max(0, this.kiEnergy - 15);
     this.abilitiesUsed += 1;
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
     soundEngine.playSilvesterOmega('cloak');
 
-    this.armor = Math.min(100, this.armor + 75);
+    if (this.gameMode !== 'duel_1v1') {
+      this.armor = Math.min(100, this.armor + 75);
+    }
     this.health = Math.min(100, this.health + 35);
     this.playerBurnTimer = 0;
     this.playerWaterSlowTimer = 0;
@@ -4534,6 +6155,7 @@ export class CombatEngine {
   // Power #7: Tachyon Flash Step (24m Quantum Warp)
   public triggerSilvesterTachyonStep() {
     if (!this.isMatchRunning) return;
+    this.transformJaisIntoPower('skin_jais_tachyon_step', '7. Tachyon Flash Step', '#38bdf8');
     this.abilitiesUsed += 1;
     soundEngine.playSilvesterOmega('warp');
     this.screenShake = Math.max(this.screenShake, 0.45);
@@ -4561,6 +6183,7 @@ export class CombatEngine {
   // Power #8: Solar Supernova
   public triggerSilvesterSolarNova() {
     if (!this.isMatchRunning || this.kiEnergy < 20) return;
+    this.transformJaisIntoPower('skin_jais_solar_nova', '8. Solar Supernova', '#fde047');
     this.kiEnergy = Math.max(0, this.kiEnergy - 20);
     this.abilitiesUsed += 1;
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
@@ -4591,6 +6214,7 @@ export class CombatEngine {
   // Power #9: Absolute Zero Blizzard
   public triggerSilvesterZeroBlizzard() {
     if (!this.isMatchRunning || this.kiEnergy < 15) return;
+    this.transformJaisIntoPower('skin_jais_zero_blizzard', '9. Absolute Zero Blizzard', '#67e8f9');
     this.kiEnergy = Math.max(0, this.kiEnergy - 15);
     this.abilitiesUsed += 1;
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
@@ -4638,6 +6262,7 @@ export class CombatEngine {
   // Power #10: Hellfire Judgment
   public triggerSilvesterHellfire() {
     if (!this.isMatchRunning || this.kiEnergy < 20) return;
+    this.transformJaisIntoPower('skin_jais_hellfire', '10. Hellfire Judgment', '#ef4444');
     this.kiEnergy = Math.max(0, this.kiEnergy - 20);
     this.abilitiesUsed += 1;
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
@@ -4665,6 +6290,7 @@ export class CombatEngine {
   // Power #11: Thunder God Chain
   public triggerSilvesterThunderChain() {
     if (!this.isMatchRunning || this.kiEnergy < 15) return;
+    this.transformJaisIntoPower('skin_jais_thunder_chain', '11. Thunder God Chain', '#3b82f6');
     this.kiEnergy = Math.max(0, this.kiEnergy - 15);
     this.abilitiesUsed += 1;
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
@@ -4693,6 +6319,7 @@ export class CombatEngine {
   // Power #12: Soul Drain Eclipse
   public triggerSilvesterSoulDrain() {
     if (!this.isMatchRunning || this.kiEnergy < 15) return;
+    this.transformJaisIntoPower('skin_jais_soul_drain', '12. Soul Drain Eclipse', '#f43f5e');
     this.kiEnergy = Math.max(0, this.kiEnergy - 15);
     this.abilitiesUsed += 1;
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
@@ -4716,14 +6343,17 @@ export class CombatEngine {
 
     const healBonus = drained > 0 ? 45 : 25;
     this.health = Math.min(100, this.health + healBonus);
-    this.armor = Math.min(100, this.armor + healBonus);
+    if (this.gameMode !== 'duel_1v1') {
+      this.armor = Math.min(100, this.armor + healBonus);
+    }
     this.callbacks.onHealthChanged(Math.round(this.health), Math.round(this.armor));
-    this.callbacks.onPowerUpActive(`12. SOUL DRAIN ECLIPSE (+${healBonus} HP/ARMOR)!`, 2.6);
+    this.callbacks.onPowerUpActive(`12. SOUL DRAIN ECLIPSE (+${healBonus} HP)!`, 2.6);
   }
 
   // Power #13: Reality Dimensional Slash
   public triggerSilvesterRealitySlash() {
     if (!this.isMatchRunning || this.kiEnergy < 20) return;
+    this.transformJaisIntoPower('skin_jais_reality_slash', '13. Reality Slash', '#6366f1');
     this.kiEnergy = Math.max(0, this.kiEnergy - 20);
     this.abilitiesUsed += 1;
     this.punchAnimTimer = 0.32;
@@ -4780,6 +6410,7 @@ export class CombatEngine {
   // Power #14: Sovereign Conqueror's Roar (Strips Enemy Armor + Stuns + +35 Energy)
   public triggerSilvesterSovereignRoar() {
     if (!this.isMatchRunning) return;
+    this.transformJaisIntoPower('skin_jais_sovereign_roar', '14. Sovereign Roar', '#fbbf24');
     this.abilitiesUsed += 1;
     this.kiEnergy = Math.min(100, this.kiEnergy + 35);
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
@@ -4806,15 +6437,31 @@ export class CombatEngine {
   // Power #15: OMEGA APOCALYPSE (Ultimate Signature)
   public triggerSilvesterOmegaApocalypse() {
     if (!this.isMatchRunning || this.kiEnergy < 40) return;
+    this.transformJaisIntoPower('skin_jais_omega_apocalypse', '15. Omega Apocalypse', '#c084fc');
     this.kiEnergy = Math.max(0, this.kiEnergy - 40);
     this.abilitiesUsed += 1;
     this.punchAnimTimer = 0.4;
+    const startedCinematic = this.tryPlayHeroUltimateCinematic({
+      title: 'JAIS ABSOLUTELY — OMEGA APOCALYPSE',
+      subtitle: 'Fifteen forms converge into one sky-breaking strike!',
+      accentColor: '#c084fc',
+      secondaryColor: '#fde047',
+      useFist: true,
+    });
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+    if (startedCinematic) {
+      this.callbacks.onPowerUpActive('15. OMEGA APOCALYPSE UNLEASHED!', 3.6);
+      return;
+    }
     soundEngine.playSilvesterOmega('omega');
+    soundEngine.playUltimateExplosion(1.3, 'void');
+    soundEngine.playCharacterUltimateVoice(this.operator.id, 'super');
     this.screenShake = Math.max(this.screenShake, 1.85);
 
     this.health = Math.min(100, this.health + 35);
-    this.armor = Math.min(100, this.armor + 35);
+    if (this.gameMode !== 'duel_1v1') {
+      this.armor = Math.min(100, this.armor + 35);
+    }
     this.callbacks.onHealthChanged(Math.round(this.health), Math.round(this.armor));
 
     const forward = new THREE.Vector3();
@@ -4823,6 +6470,12 @@ export class CombatEngine {
     const center = new THREE.Vector3(this.playerPos.x, groundY, this.playerPos.z);
 
     this.worldSimulator?.onHeavyPunchThrown(center, forward.clone().multiplyScalar(155), 5.8);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 28), {
+      strikeCount: 14,
+      radius: 7.5,
+      isSerious: true,
+      useFists: true,
+    });
     this.spawnSkyLightningPillar(center, '#38bdf8', 2.6, 680);
     this.spawnSkyLightningPillar(center, '#fde047', 1.2, 620);
     for (let i = 0; i < 6; i++) {
@@ -4840,9 +6493,9 @@ export class CombatEngine {
     const dmg = this.quadDamageTimer > 0 ? 1998 : 999;
     this.bots.filter(b => b.isAlive).forEach(bot => {
       if (bot.pos.distanceTo(this.playerPos) <= 32) {
-        this.damageBot(bot, dmg, true);
-        this.callbacks.onHitmarker(true, dmg);
-        this.totalDamage += dmg;
+        const applied = this.damageBot(bot, dmg, true, 'ultimate');
+        this.callbacks.onHitmarker(true, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
@@ -4908,11 +6561,16 @@ export class CombatEngine {
     this.abilitiesUsed += 1;
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
     soundEngine.playDreBass(true);
-    this.armor = Math.min(100, this.armor + 50);
+    if (this.gameMode !== 'duel_1v1') {
+      this.armor = Math.min(100, this.armor + 50);
+    }
     this.quadDamageTimer = Math.max(this.quadDamageTimer, 8);
     this.callbacks.onHealthChanged(Math.round(this.health), Math.round(this.armor));
     this.spawnSigilRing(this.playerPos.clone().setY(this.playerPos.y - 1.0), '#fbbf24', 9, 440);
-    this.callbacks.onPowerUpActive('AMPLIFY! (+50 ARMOR & 4X BASS)', 2.8);
+    this.callbacks.onPowerUpActive(
+      this.gameMode === 'duel_1v1' ? 'AMPLIFY! (808 OVERDRIVE)' : 'AMPLIFY! (+50 ARMOR & 4X BASS)',
+      2.8
+    );
   }
 
   public triggerDreOmegaMixtape() {
@@ -4920,9 +6578,21 @@ export class CombatEngine {
     this.kiEnergy = Math.max(0, this.kiEnergy - 45);
     this.abilitiesUsed += 1;
     this.punchAnimTimer = 0.35;
+    const startedCinematic = this.tryPlayHeroUltimateCinematic({
+      title: 'DRE — OMEGA MIXTAPE FINALE',
+      subtitle: 'Twin studio subwoofers turning the arena into a bass drop!',
+      accentColor: '#f97316',
+      secondaryColor: '#fde047',
+      useFist: false,
+    });
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+    if (startedCinematic) {
+      this.callbacks.onPowerUpActive('OMEGA MIXTAPE FINALE!', 3.2);
+      return;
+    }
     soundEngine.playDreBass(true);
     soundEngine.playShockwaveImpact(4.2);
+    soundEngine.playCharacterUltimateVoice(this.operator.id, 'super');
     this.screenShake = Math.max(this.screenShake, 1.45);
 
     this.witchSpells.forEach(s => this.disposeSpellObject(s.mesh));
@@ -4931,15 +6601,23 @@ export class CombatEngine {
     const groundY = this.worldSimulator ? this.worldSimulator.getGroundHeightAt(this.playerPos.x, this.playerPos.z) : 0;
     const center = new THREE.Vector3(this.playerPos.x, groundY, this.playerPos.z);
     this.worldSimulator?.onHeavyPunchThrown(center, new THREE.Vector3(0, -130, 0), 4.8);
+    const forward = new THREE.Vector3();
+    this.camera.getWorldDirection(forward);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 24), {
+      strikeCount: 11,
+      radius: 6.2,
+      isSerious: true,
+      customWaveColor: '#fbbf24',
+    });
     this.spawnSkyLightningPillar(center, '#f97316', 1.4, 520);
     this.spawnSigilRing(center.clone().add(new THREE.Vector3(0, 0.25, 0)), '#fbbf24', 22, 580);
 
     const dmg = this.quadDamageTimer > 0 ? 1040 : 520;
     this.bots.filter(b => b.isAlive).forEach(bot => {
       if (bot.pos.distanceTo(this.playerPos) <= 26) {
-        this.damageBot(bot, dmg, true);
-        this.callbacks.onHitmarker(true, dmg);
-        this.totalDamage += dmg;
+        const applied = this.damageBot(bot, dmg, true, 'ultimate');
+        this.callbacks.onHitmarker(true, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
@@ -5017,9 +6695,21 @@ export class CombatEngine {
     this.kiEnergy = Math.max(0, this.kiEnergy - 45);
     this.abilitiesUsed += 1;
     this.punchAnimTimer = 0.35;
+    const startedCinematic = this.tryPlayHeroUltimateCinematic({
+      title: 'THE TRUTH — OMNISCIENT VERDICT',
+      subtitle: 'No illusion survives the light of the Astrolabe!',
+      accentColor: '#fde047',
+      secondaryColor: '#38bdf8',
+      useFist: false,
+    });
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+    if (startedCinematic) {
+      this.callbacks.onPowerUpActive('OMNISCIENT VERDICT!', 3.2);
+      return;
+    }
     soundEngine.playTruthChime();
     soundEngine.playShazamThunder();
+    soundEngine.playCharacterUltimateVoice(this.operator.id, 'super');
     this.screenShake = Math.max(this.screenShake, 1.35);
 
     const forward = new THREE.Vector3();
@@ -5027,15 +6717,21 @@ export class CombatEngine {
     const groundY = this.worldSimulator ? this.worldSimulator.getGroundHeightAt(this.playerPos.x, this.playerPos.z) : 0;
     const center = new THREE.Vector3(this.playerPos.x, groundY, this.playerPos.z);
     this.worldSimulator?.onHeavyPunchThrown(center, forward.clone().multiplyScalar(135), 4.8);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 26), {
+      strikeCount: 12,
+      radius: 6.5,
+      isSerious: true,
+      customWaveColor: '#fde047',
+    });
     this.spawnSkyLightningPillar(center, '#fde047', 1.9, 600);
     this.spawnSigilRing(center.clone().add(new THREE.Vector3(0, 0.3, 0)), '#fbbf24', 24, 580);
 
     const dmg = this.quadDamageTimer > 0 ? 1120 : 560;
     this.bots.filter(b => b.isAlive).forEach(bot => {
       if (bot.pos.distanceTo(this.playerPos) <= 26) {
-        this.damageBot(bot, dmg, true);
-        this.callbacks.onHitmarker(true, dmg);
-        this.totalDamage += dmg;
+        const applied = this.damageBot(bot, dmg, true, 'ultimate');
+        this.callbacks.onHitmarker(true, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
@@ -5053,8 +6749,10 @@ export class CombatEngine {
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
     soundEngine.playHeilieaChord();
 
-    this.health = Math.min(100, this.health + 60);
-    this.armor = Math.min(100, this.armor + 45);
+    this.health = Math.min(100, this.health + (this.gameMode === 'duel_1v1' ? 20 : 60));
+    if (this.gameMode !== 'duel_1v1') {
+      this.armor = Math.min(100, this.armor + 45);
+    }
     this.playerBurnTimer = 0;
     this.playerWaterSlowTimer = 0;
     this.callbacks.onHealthChanged(Math.round(this.health), Math.round(this.armor));
@@ -5064,7 +6762,10 @@ export class CombatEngine {
     });
     this.witchSpells = this.witchSpells.filter(s => s.pos.distanceTo(this.playerPos) >= 16);
     this.spawnSigilRing(this.playerPos.clone().setY(this.playerPos.y - 0.8), '#f472b6', 12, 480);
-    this.callbacks.onPowerUpActive('SERAPH HEAL (+60 HP / +45 ARMOR)!', 2.6);
+    this.callbacks.onPowerUpActive(
+      this.gameMode === 'duel_1v1' ? 'SERAPH HEAL (+20 HP)!' : 'SERAPH HEAL (+60 HP / +45 ARMOR)!',
+      2.6
+    );
   }
 
   public triggerHeilieaStarfall() {
@@ -5133,31 +6834,52 @@ export class CombatEngine {
     this.kiEnergy = Math.max(0, this.kiEnergy - 45);
     this.abilitiesUsed += 1;
     this.punchAnimTimer = 0.35;
+    const startedCinematic = this.tryPlayHeroUltimateCinematic({
+      title: 'HEILIEA — SERAPHIC STARFALL',
+      subtitle: 'Rise on wings of starlight — judgment descends!',
+      accentColor: '#f472b6',
+      secondaryColor: '#fde047',
+      useFist: false,
+    });
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+    if (startedCinematic) {
+      this.callbacks.onPowerUpActive('SERAPHIC STARFALL!', 3.2);
+      return;
+    }
+    if (this.gameMode !== 'duel_1v1') {
+      this.health = 100;
+      this.armor = Math.min(100, this.armor + 50);
+      this.callbacks.onHealthChanged(100, Math.round(this.armor));
+    }
     soundEngine.playHeilieaChord();
     soundEngine.playShockwaveImpact(4.0);
+    soundEngine.playCharacterUltimateVoice(this.operator.id, 'super');
     this.screenShake = Math.max(this.screenShake, 1.3);
-
-    this.health = 100;
-    this.armor = Math.min(100, this.armor + 50);
-    this.callbacks.onHealthChanged(100, Math.round(this.armor));
 
     const groundY = this.worldSimulator ? this.worldSimulator.getGroundHeightAt(this.playerPos.x, this.playerPos.z) : 0;
     const center = new THREE.Vector3(this.playerPos.x, groundY, this.playerPos.z);
     this.worldSimulator?.onHeavyPunchThrown(center, new THREE.Vector3(0, -130, 0), 4.8);
+    const forward = new THREE.Vector3();
+    this.camera.getWorldDirection(forward);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 24), {
+      strikeCount: 12,
+      radius: 6.4,
+      isSerious: true,
+      customWaveColor: '#f472b6',
+    });
     this.spawnSkyLightningPillar(center, '#f472b6', 1.6, 560);
     this.spawnSigilRing(center.clone().add(new THREE.Vector3(0, 0.3, 0)), '#fbcfe8', 24, 580);
 
     const dmg = this.quadDamageTimer > 0 ? 1000 : 500;
     this.bots.filter(b => b.isAlive).forEach(bot => {
       if (bot.pos.distanceTo(this.playerPos) <= 26) {
-        this.damageBot(bot, dmg, true);
-        this.callbacks.onHitmarker(true, dmg);
-        this.totalDamage += dmg;
+        const applied = this.damageBot(bot, dmg, true, 'ultimate');
+        this.callbacks.onHitmarker(true, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
-    this.callbacks.onPowerUpActive('CELESTIAL NOVA (FULL HEAL)!', 3.2);
+    this.callbacks.onPowerUpActive('CELESTIAL NOVA!', 3.2);
   }
 
   // =========================================================================
@@ -5212,11 +6934,16 @@ export class CombatEngine {
     this.abilitiesUsed += 1;
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
     soundEngine.playPowerUp('armor');
-    this.armor = Math.min(100, this.armor + 55);
-    this.health = Math.min(100, this.health + 30);
+    if (this.gameMode !== 'duel_1v1') {
+      this.armor = Math.min(100, this.armor + 55);
+    }
+    this.health = Math.min(100, this.health + (this.gameMode === 'duel_1v1' ? 15 : 30));
     this.callbacks.onHealthChanged(Math.round(this.health), Math.round(this.armor));
     this.spawnSigilRing(this.playerPos.clone().setY(this.playerPos.y - 0.8), '#38bdf8', 9, 440);
-    this.callbacks.onPowerUpActive('NAP TIME SHIELD (+55 ARMOR / +30 HP)!', 2.6);
+    this.callbacks.onPowerUpActive(
+      this.gameMode === 'duel_1v1' ? 'NAP TIME (+15 HP)!' : 'NAP TIME SHIELD (+55 ARMOR / +30 HP)!',
+      2.6
+    );
   }
 
   public triggerBabyCryingWave() {
@@ -5224,9 +6951,21 @@ export class CombatEngine {
     this.kiEnergy = Math.max(0, this.kiEnergy - 45);
     this.abilitiesUsed += 1;
     this.punchAnimTimer = 0.36;
+    const startedCinematic = this.tryPlayHeroUltimateCinematic({
+      title: 'THE BABY — COSMIC TANTRUM',
+      subtitle: 'WAAAAAH! Giant cosmic rattle & sonic shockwave!',
+      accentColor: '#38bdf8',
+      secondaryColor: '#fde047',
+      useFist: false,
+    });
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+    if (startedCinematic) {
+      this.callbacks.onPowerUpActive('COSMIC TANTRUM SHOCKWAVE!', 3.2);
+      return;
+    }
     soundEngine.playBabyTantrum(true);
     soundEngine.playShockwaveImpact(4.6);
+    soundEngine.playCharacterUltimateVoice(this.operator.id, 'super');
     this.screenShake = Math.max(this.screenShake, 1.55);
 
     this.witchSpells.forEach(s => this.disposeSpellObject(s.mesh));
@@ -5235,6 +6974,14 @@ export class CombatEngine {
     const groundY = this.worldSimulator ? this.worldSimulator.getGroundHeightAt(this.playerPos.x, this.playerPos.z) : 0;
     const center = new THREE.Vector3(this.playerPos.x, groundY + 0.25, this.playerPos.z);
     this.worldSimulator?.onHeavyPunchThrown(center, new THREE.Vector3(0, -145, 0), 5.2);
+    const forward = new THREE.Vector3();
+    this.camera.getWorldDirection(forward);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 24), {
+      strikeCount: 12,
+      radius: 6.5,
+      isSerious: true,
+      useFists: true,
+    });
     this.spawnSigilRing(center, '#38bdf8', 26, 620);
     this.spawnSigilRing(center.clone().add(new THREE.Vector3(0, 0.8, 0)), '#fde047', 19, 540);
 
@@ -5243,9 +6990,9 @@ export class CombatEngine {
       if (bot.pos.distanceTo(this.playerPos) <= 28) {
         const push = bot.pos.clone().sub(this.playerPos).setY(0).normalize().multiplyScalar(9);
         bot.pos.add(push);
-        this.damageBot(bot, dmg, true);
-        this.callbacks.onHitmarker(true, dmg);
-        this.totalDamage += dmg;
+        const applied = this.damageBot(bot, dmg, true, 'ultimate');
+        this.callbacks.onHitmarker(true, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
@@ -5321,14 +7068,34 @@ export class CombatEngine {
     this.kiEnergy = Math.max(0, this.kiEnergy - 45);
     this.abilitiesUsed += 1;
     this.punchAnimTimer = 0.36;
+    const startedCinematic = this.tryPlayHeroUltimateCinematic({
+      title: 'FLAMING THUNDER GOD',
+      subtitle: 'Thunder Breathing — Seventh Form!',
+      accentColor: '#facc15',
+      secondaryColor: '#38bdf8',
+      useFist: false,
+    });
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+    if (startedCinematic) {
+      this.callbacks.onPowerUpActive('SEVENTH FORM: FLAMING THUNDER GOD!', 3.2);
+      return;
+    }
     soundEngine.playZenitsuThunder(true);
     soundEngine.playShazamThunder();
+    soundEngine.playCharacterUltimateVoice(this.operator.id, 'super');
     this.screenShake = Math.max(this.screenShake, 1.5);
 
     const groundY = this.worldSimulator ? this.worldSimulator.getGroundHeightAt(this.playerPos.x, this.playerPos.z) : 0;
     const center = new THREE.Vector3(this.playerPos.x, groundY, this.playerPos.z);
     this.worldSimulator?.onHeavyPunchThrown(center, new THREE.Vector3(0, -140, 0), 5.0);
+    const forward = new THREE.Vector3();
+    this.camera.getWorldDirection(forward);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 25), {
+      strikeCount: 12,
+      radius: 6.5,
+      isSerious: true,
+      customWaveColor: '#fde047',
+    });
     this.spawnSkyLightningPillar(center, '#fde047', 1.8, 600);
     this.spawnSkyLightningPillar(center, '#f97316', 0.9, 540);
     this.spawnSigilRing(center.clone().add(new THREE.Vector3(0, 0.3, 0)), '#facc15', 24, 580);
@@ -5336,9 +7103,9 @@ export class CombatEngine {
     const dmg = this.quadDamageTimer > 0 ? 1240 : 620;
     this.bots.filter(b => b.isAlive).forEach(bot => {
       if (bot.pos.distanceTo(this.playerPos) <= 26) {
-        this.damageBot(bot, dmg, true);
-        this.callbacks.onHitmarker(true, dmg);
-        this.totalDamage += dmg;
+        const applied = this.damageBot(bot, dmg, true, 'ultimate');
+        this.callbacks.onHitmarker(true, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
@@ -5358,7 +7125,9 @@ export class CombatEngine {
     soundEngine.playTanjiroBreath(false);
     this.screenShake = Math.max(this.screenShake, 0.8);
 
-    this.armor = Math.min(100, this.armor + 25);
+    if (this.gameMode !== 'duel_1v1') {
+      this.armor = Math.min(100, this.armor + 25);
+    }
     this.playerBurnTimer = 0;
     this.callbacks.onHealthChanged(Math.round(this.health), Math.round(this.armor));
     this.witchSpells.forEach(s => this.disposeSpellObject(s.mesh));
@@ -5370,13 +7139,13 @@ export class CombatEngine {
     const dmg = this.quadDamageTimer > 0 ? 560 : 280;
     this.bots.filter(b => b.isAlive).forEach(bot => {
       if (bot.pos.distanceTo(this.playerPos) <= 18) {
-        this.damageBot(bot, dmg, false);
-        this.callbacks.onHitmarker(false, dmg);
-        this.totalDamage += dmg;
+        const applied = this.damageBot(bot, dmg, false, 'skill');
+        this.callbacks.onHitmarker(false, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
-    this.callbacks.onPowerUpActive('WATER BREATHING: CONSTANT FLUX (+25 ARMOR)!', 2.4);
+    this.callbacks.onPowerUpActive('WATER BREATHING: CONSTANT FLUX!', 2.4);
   }
 
   public triggerTanjiroHinokamiDash() {
@@ -5415,17 +7184,37 @@ export class CombatEngine {
     this.kiEnergy = Math.max(0, this.kiEnergy - 45);
     this.abilitiesUsed += 1;
     this.punchAnimTimer = 0.36;
-    this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
-    soundEngine.playTanjiroBreath(true);
-    soundEngine.playShockwaveImpact(4.4);
-    this.screenShake = Math.max(this.screenShake, 1.4);
-
     this.health = Math.min(100, this.health + 35);
     this.callbacks.onHealthChanged(Math.round(this.health), Math.round(this.armor));
+    const startedCinematic = this.tryPlayHeroUltimateCinematic({
+      title: 'HINOKAMI KAGURA — SUN DRAGON',
+      subtitle: 'Sun Breathing — Dragon Halo Head Dance!',
+      accentColor: '#ef4444',
+      secondaryColor: '#fbbf24',
+      regenColor: '#fbbf24',
+      useFist: false,
+    });
+    this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+    if (startedCinematic) {
+      this.callbacks.onPowerUpActive('SUN HALO DRAGON HEAD DANCE (+35 HP)!', 3.2);
+      return;
+    }
+    soundEngine.playTanjiroBreath(true);
+    soundEngine.playShockwaveImpact(4.4);
+    soundEngine.playCharacterUltimateVoice(this.operator.id, 'super');
+    this.screenShake = Math.max(this.screenShake, 1.4);
 
     const groundY = this.worldSimulator ? this.worldSimulator.getGroundHeightAt(this.playerPos.x, this.playerPos.z) : 0;
     const center = new THREE.Vector3(this.playerPos.x, groundY, this.playerPos.z);
     this.worldSimulator?.onHeavyPunchThrown(center, new THREE.Vector3(0, -135, 0), 5.0);
+    const forward = new THREE.Vector3();
+    this.camera.getWorldDirection(forward);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 25), {
+      strikeCount: 12,
+      radius: 6.4,
+      isSerious: true,
+      customWaveColor: '#f97316',
+    });
     this.spawnSkyLightningPillar(center, '#ef4444', 1.5, 580);
     this.spawnSkyLightningPillar(center, '#f97316', 0.9, 540);
     this.spawnSigilRing(center.clone().add(new THREE.Vector3(0, 0.3, 0)), '#fde047', 23, 560);
@@ -5433,9 +7222,9 @@ export class CombatEngine {
     const dmg = this.quadDamageTimer > 0 ? 1200 : 600;
     this.bots.filter(b => b.isAlive).forEach(bot => {
       if (bot.pos.distanceTo(this.playerPos) <= 25) {
-        this.damageBot(bot, dmg, true);
-        this.callbacks.onHitmarker(true, dmg);
-        this.totalDamage += dmg;
+        const applied = this.damageBot(bot, dmg, true, 'ultimate');
+        this.callbacks.onHitmarker(true, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
@@ -5463,9 +7252,9 @@ export class CombatEngine {
     this.bots.filter(b => b.isAlive).forEach(bot => {
       if (bot.pos.distanceTo(this.playerPos) <= 17) {
         hitCount += 1;
-        this.damageBot(bot, dmg, true);
-        this.callbacks.onHitmarker(true, dmg);
-        this.totalDamage += dmg;
+        const applied = this.damageBot(bot, dmg, true, 'skill');
+        this.callbacks.onHitmarker(true, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
@@ -5491,10 +7280,12 @@ export class CombatEngine {
     this.spawnSigilRing(this.playerPos.clone().setY(this.playerPos.y - 0.9), '#be123c', 5.5, 340);
     this.movePlayerBySweptStep(forward, 18);
 
-    this.armor = Math.min(100, this.armor + 35);
+    if (this.gameMode !== 'duel_1v1') {
+      this.armor = Math.min(100, this.armor + 35);
+    }
     this.callbacks.onHealthChanged(Math.round(this.health), Math.round(this.armor));
     this.spawnSigilRing(this.playerPos.clone().setY(this.playerPos.y - 0.9), '#f43f5e', 7, 380);
-    this.callbacks.onPowerUpActive('CRIMSON MIST STEP (+35 ARMOR)!', 2.0);
+    this.callbacks.onPowerUpActive('CRIMSON MIST STEP!', 2.0);
   }
 
   public triggerMuzanShockwave() {
@@ -5502,18 +7293,40 @@ export class CombatEngine {
     this.kiEnergy = Math.max(0, this.kiEnergy - 45);
     this.abilitiesUsed += 1;
     this.punchAnimTimer = 0.36;
+    const startedCinematic = this.tryPlayHeroUltimateCinematic({
+      title: 'DEMON KING BLOOD SHOCKWAVE',
+      subtitle: 'Cower before absolute perfection!',
+      accentColor: '#dc2626',
+      secondaryColor: '#a855f7',
+      regenColor: '#f43f5e',
+      useFist: false,
+    });
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+    if (startedCinematic) {
+      this.callbacks.onPowerUpActive('BLACK BLOOD SHOCKWAVE!', 3.4);
+      return;
+    }
+    this.health = Math.min(100, this.health + (this.gameMode === 'duel_1v1' ? 15 : 45));
+    if (this.gameMode !== 'duel_1v1') {
+      this.armor = Math.min(100, this.armor + 35);
+    }
+    this.callbacks.onHealthChanged(Math.round(this.health), Math.round(this.armor));
     soundEngine.playMuzanBlood(true);
     soundEngine.playShockwaveImpact(4.5);
+    soundEngine.playCharacterUltimateVoice(this.operator.id, 'super');
     this.screenShake = Math.max(this.screenShake, 1.55);
-
-    this.health = Math.min(100, this.health + 45);
-    this.armor = Math.min(100, this.armor + 35);
-    this.callbacks.onHealthChanged(Math.round(this.health), Math.round(this.armor));
 
     const groundY = this.worldSimulator ? this.worldSimulator.getGroundHeightAt(this.playerPos.x, this.playerPos.z) : 0;
     const center = new THREE.Vector3(this.playerPos.x, groundY, this.playerPos.z);
     this.worldSimulator?.onHeavyPunchThrown(center, new THREE.Vector3(0, -145, 0), 5.2);
+    const forward = new THREE.Vector3();
+    this.camera.getWorldDirection(forward);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 26), {
+      strikeCount: 12,
+      radius: 6.6,
+      isSerious: true,
+      customWaveColor: '#f43f5e',
+    });
     this.spawnSkyLightningPillar(center, '#be123c', 1.7, 580);
     this.spawnSigilRing(center.clone().add(new THREE.Vector3(0, 0.3, 0)), '#f43f5e', 26, 620);
 
@@ -5521,13 +7334,13 @@ export class CombatEngine {
     this.bots.filter(b => b.isAlive).forEach(bot => {
       if (bot.pos.distanceTo(this.playerPos) <= 27) {
         bot.frozenTimer = Math.max(bot.frozenTimer, 3.0);
-        this.damageBot(bot, dmg, true);
-        this.callbacks.onHitmarker(true, dmg);
-        this.totalDamage += dmg;
+        const applied = this.damageBot(bot, dmg, true, 'ultimate');
+        this.callbacks.onHitmarker(true, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
-    this.callbacks.onPowerUpActive('BLACK BLOOD SHOCKWAVE (+45 HP)!', 3.4);
+    this.callbacks.onPowerUpActive('BLACK BLOOD SHOCKWAVE!', 3.4);
   }
 
   // =========================================================================
@@ -5561,22 +7374,33 @@ export class CombatEngine {
       this.witchSpells = [];
     }
     if (healHp > 0 || addArmor > 0) {
-      this.health = Math.min(100, this.health + healHp);
-      this.armor = Math.min(100, this.armor + addArmor);
+      this.health = Math.min(100, this.health + (this.gameMode === 'duel_1v1' ? Math.min(15, healHp) : healHp));
+      if (this.gameMode !== 'duel_1v1') {
+        this.armor = Math.min(100, this.armor + addArmor);
+      }
       this.callbacks.onHealthChanged(Math.round(this.health), Math.round(this.armor));
     }
 
     const groundY = this.worldSimulator ? this.worldSimulator.getGroundHeightAt(this.playerPos.x, this.playerPos.z) : 0;
     this.spawnSigilRing(new THREE.Vector3(this.playerPos.x, groundY + 0.3, this.playerPos.z), colorHex, radius, 520);
+    const forward = new THREE.Vector3();
+    this.camera.getWorldDirection(forward);
+    if (dmg >= 150) {
+      this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, radius + 4), {
+        strikeCount: 9,
+        radius: 5.5,
+        customWaveColor: colorHex,
+      });
+    }
 
     const finalDmg = Math.round(dmg * (this.quadDamageTimer > 0 ? 2 : 1));
     this.bots.filter(b => b.isAlive).forEach(bot => {
       if (bot.pos.distanceTo(this.playerPos) <= radius) {
         if (freezeSec > 0) bot.frozenTimer = Math.max(bot.frozenTimer, freezeSec);
         if (finalDmg > 0) {
-          this.damageBot(bot, finalDmg, freezeSec > 0);
-          this.callbacks.onHitmarker(freezeSec > 0, finalDmg);
-          this.totalDamage += finalDmg;
+          const applied = this.damageBot(bot, finalDmg, freezeSec > 0, 'skill');
+          this.callbacks.onHitmarker(freezeSec > 0, applied);
+          this.totalDamage += applied;
           this.shotsHit += 1;
         }
       }
@@ -5612,21 +7436,28 @@ export class CombatEngine {
 
     this.speedBoostTimer = Math.max(this.speedBoostTimer, 2.4);
     if (addArmor > 0 || healHp > 0) {
-      this.health = Math.min(100, this.health + healHp);
-      this.armor = Math.min(100, this.armor + addArmor);
+      this.health = Math.min(100, this.health + (this.gameMode === 'duel_1v1' ? Math.min(15, healHp) : healHp));
+      if (this.gameMode !== 'duel_1v1') {
+        this.armor = Math.min(100, this.armor + addArmor);
+      }
       this.callbacks.onHealthChanged(Math.round(this.health), Math.round(this.armor));
     }
 
     this.spawnSigilRing(this.playerPos.clone().setY(this.playerPos.y - 0.9), colorHex, 11, 440);
     this.worldSimulator?.onHeavyPunchThrown(this.playerPos, forward.clone().multiplyScalar(105), 3.6);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 18), {
+      strikeCount: 8,
+      radius: 5.2,
+      customWaveColor: colorHex,
+    });
 
     if (dmg > 0) {
       const finalDmg = Math.round(dmg * (this.quadDamageTimer > 0 ? 2 : 1));
       this.bots.filter(b => b.isAlive).forEach(bot => {
         if (bot.pos.distanceTo(this.playerPos) <= 14) {
-          this.damageBot(bot, finalDmg, true);
-          this.callbacks.onHitmarker(true, finalDmg);
-          this.totalDamage += finalDmg;
+          const applied = this.damageBot(bot, finalDmg, true, 'skill');
+          this.callbacks.onHitmarker(true, applied);
+          this.totalDamage += applied;
           this.shotsHit += 1;
         }
       });
@@ -5651,15 +7482,134 @@ export class CombatEngine {
     this.abilitiesUsed += 1;
     this.punchAnimTimer = 0.36;
     this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
+
+    let startedCinematic = false;
+    if (
+      this.operator.id === 'satoru_gojo' ||
+      this.operator.id === 'yuji_itadori' ||
+      this.operator.id === 'iron_man' ||
+      this.operator.id === 'doctor_strange' ||
+      this.operator.id === 'batman' ||
+      this.operator.id === 'wonder_woman' ||
+      this.operator.id === 'aquaman' ||
+      this.operator.id === 'spider_man' ||
+      this.operator.id === 'scarlet_witch' ||
+      this.operator.id === 'rimuru_tempest' ||
+      this.operator.id === 'sung_jinwoo' ||
+      this.operator.id === 'naruto_uzumaki' ||
+      this.operator.id === 'monkey_d_luffy' ||
+      this.operator.id === 'garou_opm' ||
+      this.operator.id === 'sasuke_uchiha' ||
+      this.operator.id === 'anos_voldigoad' ||
+      this.operator.id === 'itachi_uchiha'
+    ) {
+      const heroMeta: Record<string, { title: string; subtitle: string }> = {
+        satoru_gojo: {
+          title: banner,
+          subtitle: 'Nine ropes... Polarized light... Hollow Purple!',
+        },
+        yuji_itadori: {
+          title: 'BLACK FLASH: SHRINE',
+          subtitle: 'Divergent Fist • Malevolent Shrine • Black Flash!',
+        },
+        iron_man: {
+          title: 'PROTON CANNON & UNIBEAM',
+          subtitle: 'Maximum Arc Reactor overdrive — firing!',
+        },
+        doctor_strange: {
+          title: 'MIRROR DIMENSION',
+          subtitle: 'Crimson Bands of Cyttorak & Eye of Agamotto!',
+        },
+        batman: {
+          title: 'BAT SWARM & BATMOBILE',
+          subtitle: 'Pitch-black shadow void & sequential takedown!',
+        },
+        wonder_woman: {
+          title: 'BRACELETS OF SUBMISSION',
+          subtitle: 'Lasso of Truth & Zeus-forged shockwave!',
+        },
+        aquaman: {
+          title: 'ATLANTEAN RAGE',
+          subtitle: 'Rising maelstrom and tsunami wall!',
+        },
+        spider_man: {
+          title: 'MAXIMUM SPIDER',
+          subtitle: 'Iron Spider waldoes & web-storm blitz!',
+        },
+        scarlet_witch: {
+          title: 'REALITY ERASURE',
+          subtitle: 'Pure Chaos Hex Dome & prismatic reality wave!',
+        },
+        rimuru_tempest: {
+          title: 'VOID GOD AZATHOTH',
+          subtitle: 'Megiddo • Ciel • Beelzebuth • Imaginary Collapse!',
+        },
+        sung_jinwoo: {
+          title: 'SHADOW MONARCH: ARISE',
+          subtitle: 'System Extraction • Igris • Beru • 15s Shadow Legion!',
+        },
+        naruto_uzumaki:
+          (this.activeSkinOverrideId || this.operator.selectedSkinId) === 'skin_naruto_shippuden'
+            ? {
+                title: 'SHADOW CLONE JUTSU',
+                subtitle: '8 Clones • Rasengan Barrage • Twin Rasenshuriken!',
+              }
+            : {
+                title: 'KURAMA: NINE-TAILS BIJUU',
+                subtitle:
+                  (this.activeSkinOverrideId || this.operator.selectedSkinId) === 'skin_naruto_baryon'
+                    ? 'Baryon Mode • Nine-Tails Avatar • Tailed Beast Bomb!'
+                    : 'Kurama Link • Truth-Seeking Orbs • Bijuu Dama!',
+              },
+        monkey_d_luffy: {
+          title: 'GEAR 5: BAJRANG GUN',
+          subtitle: 'Base → Gear 2 → Gear 4 → Drums of Liberation!',
+        },
+        garou_opm: {
+          title: 'COSMIC FEAR: GAMMA RAY BURST',
+          subtitle: 'Water Stream Fist • Nuclear Fission • Gamma Ray Burst!',
+        },
+        sasuke_uchiha: {
+          title: "SIX PATHS: INDRA'S ARROW",
+          subtitle: "Rinnegan • Complete Susanoo • Kirin • Indra's Arrow!",
+        },
+        anos_voldigoad: {
+          title: 'EGIL GRONE ANGDROA',
+          subtitle: 'Demon Circles • Chaotic Eyes • Venuzdonoa • Black Sun!',
+        },
+        itachi_uchiha: {
+          title: 'TSUKUYOMI + TOTSUKA BLADE',
+          subtitle: 'Mangekyo Sharingan • Crow Swarm • Amaterasu • Totsuka Seal!',
+        },
+      };
+      const meta = heroMeta[this.operator.id];
+      startedCinematic = this.tryPlayHeroUltimateCinematic({
+        title: meta.title,
+        subtitle: meta.subtitle,
+        accentColor: ringHex,
+        secondaryColor: pillarHex,
+        voiceKey: 'super',
+        useFist: false,
+      });
+    }
+
+    if (startedCinematic) {
+      this.callbacks.onPowerUpActive(banner, 3.2);
+      return;
+    }
+
     const sndStyle =
       audioStyle === 'magic' ? 'cosmic' : audioStyle === 'lightning' ? 'energy' : audioStyle === 'impact' ? 'slash' : audioStyle;
     soundEngine.playHeroSignature(sndStyle, true);
     soundEngine.playShockwaveImpact(4.6);
+    soundEngine.playCharacterUltimateVoice(this.operator.id, 'super');
     this.screenShake = Math.max(this.screenShake, 1.55);
 
     if (healHp > 0 || addArmor > 0) {
-      this.health = Math.min(100, this.health + healHp);
-      this.armor = Math.min(100, this.armor + addArmor);
+      this.health = Math.min(100, this.health + (this.gameMode === 'duel_1v1' ? Math.min(15, healHp) : healHp));
+      if (this.gameMode !== 'duel_1v1') {
+        this.armor = Math.min(100, this.armor + addArmor);
+      }
       this.callbacks.onHealthChanged(Math.round(this.health), Math.round(this.armor));
     }
     this.witchSpells.forEach(s => this.disposeSpellObject(s.mesh));
@@ -5670,14 +7620,23 @@ export class CombatEngine {
     this.worldSimulator?.onHeavyPunchThrown(center, new THREE.Vector3(0, -145, 0), 5.2);
     this.spawnSkyLightningPillar(center, pillarHex, 1.6, 580);
     this.spawnSigilRing(center.clone().add(new THREE.Vector3(0, 0.3, 0)), ringHex, radius, 620);
+    const forward = new THREE.Vector3();
+    this.camera.getWorldDirection(forward);
+    this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, radius + 4), {
+      strikeCount: 13,
+      radius: 6.8,
+      isSerious: true,
+      customWaveColor: ringHex,
+      customFistColor: pillarHex,
+    });
 
     const finalDmg = Math.round(dmg * (this.quadDamageTimer > 0 ? 2 : 1));
     this.bots.filter(b => b.isAlive).forEach(bot => {
       if (bot.pos.distanceTo(this.playerPos) <= radius) {
         if (freezeSec > 0) bot.frozenTimer = Math.max(bot.frozenTimer, freezeSec);
-        this.damageBot(bot, finalDmg, true);
-        this.callbacks.onHitmarker(true, finalDmg);
-        this.totalDamage += finalDmg;
+        const applied = this.damageBot(bot, finalDmg, true, 'ultimate');
+        this.callbacks.onHitmarker(true, applied);
+        this.totalDamage += applied;
         this.shotsHit += 1;
       }
     });
@@ -5732,10 +7691,21 @@ export class CombatEngine {
   public triggerLuffyBajrang() { this.executeHeroNova(45, 28, 700, 2.5, 35, 35, '#f8fafc', '#fbbf24', 'GEAR 5: BAJRANG GUN!', 'impact'); }
 
   public triggerGojoRed() { this.executeHeroSealAoE(20, 21, 340, 2.0, true, 0, 25, '#ef4444', 'CURSED TECHNIQUE REVERSAL: RED!', 'magic'); }
-  public triggerGojoInfinity() { this.executeHeroSealAoE(0, 12, 120, 2.5, true, 25, 65, '#38bdf8', 'LIMITLESS INFINITY BARRIER (+65 ARMOR)!', 'magic'); }
+  public triggerGojoInfinity() {
+    if (this.gameMode === 'duel_1v1') {
+      this.callbacks.onPowerUpActive('INFINITY DOES NOT WORK IN 1v1 DUEL!', 2.2);
+      return;
+    }
+    this.executeHeroSealAoE(0, 12, 120, 2.5, true, 25, 65, '#38bdf8', 'LIMITLESS INFINITY BARRIER (+65 ARMOR)!', 'magic');
+  }
   public triggerGojoPurple() { this.executeHeroNova(45, 30, 740, 3.0, 25, 30, '#a855f7', '#38bdf8', 'HOLLOW TECHNIQUE: PURPLE!', 'magic'); }
 
-  public triggerYujiBlackFlash() { this.executeHeroSealAoE(20, 18, 360, 2.0, true, 20, 20, '#f43f5e', 'AWAKENED BLACK FLASH (SPARK OF BLACK)!', 'impact'); }
+  public triggerYujiBlackFlash() {
+    this.executeHeroSealAoE(20, 18, 360, 2.0, true, 20, 20, '#f43f5e', 'AWAKENED BLACK FLASH (SPARK OF BLACK)!', 'impact');
+    soundEngine.playUltimateExplosion(0.95, 'thunder', 0.9);
+    const groundY = this.worldSimulator ? this.worldSimulator.getGroundHeightAt(this.playerPos.x, this.playerPos.z) : 0;
+    this.worldSimulator?.triggerCinematicCraterStomp(new THREE.Vector3(this.playerPos.x, groundY, this.playerPos.z), 9.0, 1.15, '#f43f5e');
+  }
   public triggerYujiStep() { this.executeHeroDash(20, 310, 25, 15, '#38bdf8', 'CURSED FLASH STEP!', 'impact'); }
   public triggerYujiShrine() { this.executeHeroNova(45, 27, 660, 2.5, 30, 30, '#be123c', '#f43f5e', 'DOMAIN EXPANSION: MALEVOLENT SHRINE!', 'shadow'); }
 
@@ -5950,74 +7920,73 @@ export class CombatEngine {
         this.triggerMuzanWhipStorm();
         return;
       }
+      if (isGoku) {
+        this.triggerKamehameha();
+        return;
+      }
       if (this.kiEnergy < 30) return;
       this.kiEnergy -= 30;
       this.abilitiesUsed += 1;
       this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
 
-      if (isGoku) {
-        // Kamehameha Beam
-        soundEngine.playKamehameha();
-        this.screenShake = 0.85;
-        const forward = new THREE.Vector3();
-        this.camera.getWorldDirection(forward);
-
-        // Environmental shockwave, crater & tree whip
-        this.worldSimulator?.onHeavyPunchThrown(
-          this.playerPos.clone().addScaledVector(forward, 4.5),
-          forward.clone().multiplyScalar(96),
-          3.8
-        );
-
-        // Visual beam mesh
-        const beamGeo = new THREE.CylinderGeometry(0.8, 0.8, 30, 16);
-        const beamMat = new THREE.MeshBasicMaterial({
-          color: '#38bdf8',
-          transparent: true,
-          opacity: 0.95,
-        });
-        const beam = new THREE.Mesh(beamGeo, beamMat);
-        beam.position.copy(this.playerPos).add(forward.clone().multiplyScalar(15));
-        beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), forward);
-        this.scene.add(beam);
-        setTimeout(() => this.scene.remove(beam), 600);
-
-        // Pierce hostiles
-        this.bots.filter(b => b.isAlive).forEach(bot => {
-          const toBot = bot.pos.clone().sub(this.playerPos);
-          if (toBot.length() < 32 && forward.angleTo(toBot) < 0.4) {
-            this.damageBot(bot, 240, true);
-            this.callbacks.onHitmarker(true, 240);
-            this.totalDamage += 240;
-            this.shotsHit += 1;
-          }
-        });
-      } else if (isSaitama) {
-        // Consecutive Normal Punches
-        this.screenShake = 1.0;
+      if (isSaitama) {
+        // Terra 1–5 Distinct Consecutive / Special Strike Combos
+        const tier = this.getSaitamaTerraTier();
+        this.screenShake = 1.0 + tier * 0.18;
         soundEngine.playGunshot('fist', true);
         const forward = new THREE.Vector3();
         this.camera.getWorldDirection(forward);
 
-        // Environmental heavy punch shockwave + foliage cone whip
         this.worldSimulator?.onHeavyPunchThrown(
           this.playerPos.clone().addScaledVector(forward, 3.5),
-          forward.clone().multiplyScalar(88),
-          3.4
+          forward.clone().multiplyScalar(88 * (1 + tier * 0.25)),
+          3.4 * (1 + tier * 0.22)
         );
 
-        for (let i = 0; i < 4; i++) {
+        soundEngine.playCharacterUltimateVoice('saitama', 'special');
+        const hits = 4 + tier;
+        for (let i = 0; i < hits; i++) {
           setTimeout(() => {
             soundEngine.playGunshot('fist', true);
-          }, i * 75);
+          }, i * 65);
         }
 
+        const terraSpecialLabels = [
+          'CONSECUTIVE NORMAL PUNCHES',
+          'TERRA 1: GRAVITY PALM BARRAGE',
+          'TERRA 2: COSMIC VORTEX FLURRY',
+          'TERRA 3: ORBITAL CRUST LAUNCH',
+          'TERRA 4: TWIN STAR-SPLITTER COMBO',
+          'TERRA 5 NOVA: LIMITLESS BARRAGE',
+        ];
+        const specialColors = ['#f59e0b', '#fbbf24', '#38bdf8', '#a855f7', '#ef4444', '#ffffff'];
+        this.spawnSigilRing(
+          this.playerPos.clone().addScaledVector(forward, 2.2),
+          specialColors[tier],
+          9 + tier * 2.2,
+          420
+        );
+        // Omni-Directional Consecutive Punches Clip around target!
+        this.triggerHeroOmniClip(this.findOmniClipTargetCenter(forward, 24), {
+          strikeCount: 10 + Math.min(4, tier),
+          radius: 5.8 + tier * 0.45,
+          isSerious: tier >= 2,
+          useFists: true,
+        });
+        this.callbacks.onPowerUpActive(terraSpecialLabels[tier], 2.0);
+
+        const dmg = [260, 380, 540, 760, 1080, 1650][tier];
+        const range = 20 + tier * 3.5;
         this.bots.filter(b => b.isAlive).forEach(bot => {
           const toBot = bot.pos.clone().sub(this.playerPos);
-          if (toBot.length() < 18 && forward.angleTo(toBot) < 0.7) {
-            this.damageBot(bot, 220, false);
-            this.callbacks.onHitmarker(true, 220);
-            this.totalDamage += 220;
+          if (toBot.length() < range && forward.angleTo(toBot) < 0.78) {
+            if (tier === 3) {
+              // Terra 3 Orbital Crust Flip launches rivals high into low gravity
+              bot.pos.y += 6.5;
+            }
+            this.damageBot(bot, dmg, tier >= 3);
+            this.callbacks.onHitmarker(true, dmg);
+            this.totalDamage += dmg;
             this.shotsHit += 1;
           }
         });
@@ -6109,60 +8078,138 @@ export class CombatEngine {
       this.callbacks.onKiChanged?.(Math.round(this.kiEnergy));
 
       if (isGoku) {
-        // Super Saiyan Awakening
-        soundEngine.playKamehameha();
-        this.screenShake = 1.4;
+        if (this.tryTriggerDuelClashOnUlt('#facc15')) return;
+        // Super Saiyan Awakening — launch 10s cinematic destroying 3-4 surrounding enemies!
         this.quadDamageTimer = 20;
         this.speedBoostTimer = 20;
-        this.callbacks.onPowerUpActive('SUPER SAIYAN AWAKENED (4x DMG)', 20);
-
-        const forward = new THREE.Vector3();
-        this.camera.getWorldDirection(forward);
-        this.worldSimulator?.onHeavyPunchThrown(
-          this.playerPos.clone().addScaledVector(forward, 3.0),
-          forward.clone().multiplyScalar(135),
-          5.2
-        );
-
-        this.bots.filter(b => b.isAlive).slice(0, 3).forEach(bot => {
-          this.damageBot(bot, 500, true);
-          this.totalDamage += 500;
-          this.shotsHit += 1;
+        this.startUltimateCinematic({
+          title: 'SUPER SAIYAN AWAKENING',
+          subtitle: 'Aaaah! This is... Super Saiyan Awakening!',
+          accentColor: '#facc15',
+          secondaryColor: '#38bdf8',
+          regenColor: '#34d399',
+          voiceKey: 'super',
+          tier: 0,
+          useFist: true,
         });
       } else if (isSaitama) {
-        // Serious Punch -> Maximum Force (> 85.0): snaps trunks, blasts 10m craters, parts clouds
-        soundEngine.playSeriousPunch();
-        this.screenShake = 1.8;
-        const forward = new THREE.Vector3();
-        this.camera.getWorldDirection(forward);
+        // Serious Punch / Terra 1-5 Nova Signature 10-Second Cinematic Sequence!
+        const tier = this.getSaitamaTerraTier();
+        const terraSuperLabels = [
+          'SERIOUS SERIES: SERIOUS PUNCH',
+          'TERRA 1: GRAVITY SHOCKWAVE',
+          'TERRA 2: SERIOUS SNEEZE OBLITERATION',
+          'TERRA 3: SERIOUS TABLE FLIP',
+          'TERRA 4: OMNI-DIRECTIONAL SERIOUS PUNCH',
+          'TERRA 5 NOVA: SUPERNOVA ERASURE',
+        ];
+        const terraSubtitles = [
+          'Killer Move: Serious Series... Serious Punch!',
+          'Limiter Broken! Terra... Serious Punch!',
+          'Serious Propellant... Serious Blast!',
+          'Serious Series... Serious Table Flip!',
+          'Omni-Directional... Serious Punch!',
+          'Supernova Erasure... Serious Punch!',
+        ];
+        const superColors = ['#ef4444', '#fbbf24', '#38bdf8', '#a855f7', '#fb7185', '#fde047'];
+        if (this.tryTriggerDuelClashOnUlt(superColors[tier])) return;
 
-        this.worldSimulator?.onHeavyPunchThrown(
-          this.playerPos.clone().addScaledVector(forward, 4.0),
-          forward.clone().multiplyScalar(150),
-          5.8
-        );
+        if (tier >= 5) {
+          for (let i = this.witchSpells.length - 1; i >= 0; i--) {
+            if (this.witchSpells[i].pos.distanceTo(this.playerPos) < 30) {
+              this.disposeSpellObject(this.witchSpells[i].mesh);
+              this.witchSpells.splice(i, 1);
+            }
+          }
+        }
 
+        this.saitamaUltimateFaceTimer = Math.max(this.saitamaUltimateFaceTimer, 10.5);
+        this.startUltimateCinematic({
+          title: terraSuperLabels[tier],
+          subtitle: terraSubtitles[tier],
+          accentColor: superColors[tier],
+          secondaryColor: '#fde047',
+          regenColor: '#34d399',
+          voiceKey: `tier${tier}`,
+          tier,
+          useFist: true,
+        });
+      } else if (
+        this.operator.id === 'spectre_neon' ||
+        this.operator.id === 'vanguard_recon' ||
+        this.operator.id === 'reaper_apex'
+      ) {
+        const batch5Meta: Record<string, { title: string; subtitle: string; accent: string; secondary: string }> = {
+          spectre_neon: {
+            title: 'SPECTRE — ZERO TRACE OVERDRIVE',
+            subtitle: 'Digital ghost clones & neon EMP collapse!',
+            accent: '#ec4899',
+            secondary: '#06b6d4',
+          },
+          vanguard_recon: {
+            title: 'VANGUARD — ARCTIC WHITEOUT',
+            subtitle: 'Sonar radar lock & glacial ice-spike vortex!',
+            accent: '#0ea5e9',
+            secondary: '#e0f2fe',
+          },
+          reaper_apex: {
+            title: 'REAPER-T7 — EXTERMINATION PROTOCOL',
+            subtitle: 'Twin rail-turrets & orbital plasma barrage!',
+            accent: '#ef4444',
+            secondary: '#f97316',
+          },
+        };
+        const meta = batch5Meta[this.operator.id];
+        if (this.tryTriggerDuelClashOnUlt(meta.accent)) return;
+        this.quadDamageTimer = 20;
+        if (this.gameMode !== 'duel_1v1') {
+          this.armor = 100;
+          this.health = 100;
+          this.callbacks.onHealthChanged(this.health, this.armor);
+        }
+        this.startUltimateCinematic({
+          title: meta.title,
+          subtitle: meta.subtitle,
+          accentColor: meta.accent,
+          secondaryColor: meta.secondary,
+          regenColor: '#34d399',
+          voiceKey: 'super',
+          tier: 0,
+          useFist: false,
+        });
+      } else {
+        const accentHex =
+          this.operator.skins[0]?.auraColor || this.operator.skins[0]?.visorColor || '#38bdf8';
+        if (this.tryTriggerDuelClashOnUlt(accentHex)) return;
+        // Unfinished heroes outside Batch 1 run a clean instant overdrive attack (no Saitama cutscene clone)
+        this.quadDamageTimer = 20;
+        if (this.gameMode !== 'duel_1v1') {
+          this.armor = 100;
+          this.health = 100;
+          this.callbacks.onHealthChanged(this.health, this.armor);
+        }
+        soundEngine.playShockwaveImpact(4.2);
+        soundEngine.playUltimateExplosion(1.05, 'plasma');
+        this.screenShake = Math.max(this.screenShake, 1.15);
+        const groundY = this.worldSimulator
+          ? this.worldSimulator.getGroundHeightAt(this.playerPos.x, this.playerPos.z)
+          : 0;
+        const center = new THREE.Vector3(this.playerPos.x, groundY, this.playerPos.z);
+        this.spawnSigilRing(center.clone().add(new THREE.Vector3(0, 0.3, 0)), accentHex, 16, 560);
+        this.triggerFlowingAura(this.activeSkinOverrideId || this.operator.selectedSkinId, accentHex, 3.2);
+        const dmg = 260;
         this.bots.filter(b => b.isAlive).forEach(bot => {
-          const toBot = bot.pos.clone().sub(this.playerPos);
-          if (toBot.length() < 50 && forward.angleTo(toBot) < 1.3) {
-            this.damageBot(bot, 9999, true);
-            this.totalDamage += 999;
+          if (bot.pos.distanceTo(this.playerPos) <= 18) {
+            const applied = this.damageBot(bot, dmg, true, 'ultimate');
+            this.callbacks.onHitmarker(true, applied);
+            this.totalDamage += applied;
             this.shotsHit += 1;
           }
         });
-      } else {
-        const forward = new THREE.Vector3();
-        this.camera.getWorldDirection(forward);
-        this.worldSimulator?.onHeavyPunchThrown(
-          this.playerPos.clone().addScaledVector(forward, 4.0),
-          forward.clone().multiplyScalar(110),
-          4.2
+        this.callbacks.onPowerUpActive(
+          `${this.operator.name.toUpperCase()} — OVERDRIVE!`,
+          2.6
         );
-        this.quadDamageTimer = 20;
-        this.armor = 100;
-        this.health = 100;
-        this.callbacks.onHealthChanged(this.health, this.armor);
-        this.callbacks.onPowerUpActive('TACTICAL OVERCLOCK ACTIVE', 20);
       }
     }
   }
@@ -6536,9 +8583,30 @@ export class CombatEngine {
       });
     }
 
-    const baseXP = 850 + this.kills * 80 + this.headshots * 40;
     const awardsXP = awards.reduce((acc, a) => acc + a.xpBonus, 0);
-    const totalXPGained = baseXP + awardsXP;
+    const totalXPGained = this.isTraining
+      ? 0
+      : calculateMatchXpEarned({
+          kills: this.kills,
+          headshots: this.headshots,
+          damage: this.totalDamage,
+          isWinner: isPlayerWinner,
+          awardsXp: awardsXP,
+        });
+    const prevLevelInfo = computeLevelFromXp(this.startingXp);
+    const nextLevelInfo = computeLevelFromXp(this.startingXp + totalXPGained);
+    const computedRankTier =
+      nextLevelInfo.level >= 30
+        ? 'APEX LEGEND'
+        : nextLevelInfo.level >= 20
+        ? 'MASTER'
+        : nextLevelInfo.level >= 12
+        ? 'DIAMOND'
+        : nextLevelInfo.level >= 6
+        ? 'GOLD'
+        : nextLevelInfo.level >= 2
+        ? 'SILVER'
+        : 'BRONZE';
 
     return {
       winner: isPlayerWinner ? this.operatorName : topCombatant.name,
@@ -6571,15 +8639,15 @@ export class CombatEngine {
       },
       awards,
       rewards: {
-        creditsEarned: 850 + this.kills * 45,
-        codPoints: isPlayerWinner ? 60 : 25,
+        creditsEarned: this.isTraining ? 0 : 850 + this.kills * 45,
+        codPoints: this.isTraining ? 0 : isPlayerWinner ? 60 : 25,
         xpGained: totalXPGained,
-        previousLevel: 99,
-        currentLevel: 100,
-        levelProgressPercent: 88,
-        battlePassTier: 16,
-        rankTier: 'MASTER IV',
-        rankPointsGained: isPlayerWinner ? 48 : -12,
+        previousLevel: prevLevelInfo.level,
+        currentLevel: nextLevelInfo.level,
+        levelProgressPercent: nextLevelInfo.progressPercent,
+        battlePassTier: nextLevelInfo.battlePassTier,
+        rankTier: computedRankTier,
+        rankPointsGained: this.isTraining ? 0 : isPlayerWinner ? 48 : -12,
       },
       scoreboard: list,
     };
@@ -6596,6 +8664,8 @@ export class CombatEngine {
 
   public dispose() {
     this.isDisposed = true;
+    this.unsubClashNet?.();
+    this.unsubClashNet = null;
     cancelAnimationFrame(this.animFrameId);
     if (this.swFrameTimeout !== null) {
       clearTimeout(this.swFrameTimeout);
@@ -6605,9 +8675,2745 @@ export class CombatEngine {
     this.disposeThermalBeamRig();
     this.witchSpells.forEach(s => this.disposeSpellObject(s.mesh));
     this.witchSpells = [];
+    this.fartClouds.forEach(c => this.disposeSpellObject(c.mesh));
+    this.fartClouds = [];
+    this.bulletTracers.forEach(tracer => {
+      this.scene.remove(tracer.line);
+      tracer.line.traverse(obj => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
+          obj.geometry?.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
+          else obj.material?.dispose();
+        }
+      });
+    });
+    this.bulletTracers = [];
+    this.skipUltimateCinematic();
+    this.disposeShadowArmy();
+    if (this.activeFlowingAura) {
+      disposeFlowingAura(this.activeFlowingAura);
+      this.activeFlowingAura = null;
+    }
+    this.cinemaMistManager?.dispose();
+    this.cinemaMistManager = null;
     this.worldSimulator?.dispose();
     this.renderer.dispose();
+    soundEngine.stopAllHeroVoices();
+    soundEngine.stopMatchMusic();
     soundEngine.stopAmbientLoop();
     if (this.weaponMesh) this.camera.remove(this.weaponMesh);
+  }
+
+  public skipUltimateCinematic() {
+    const s = this.ultimateCinematic;
+    if (!s) return;
+    if (this.ultimateActionLight) {
+      this.ultimateActionLight.intensity = 0;
+    }
+    soundEngine.stopAllHeroVoices();
+    // Ensure any un-hit targeted enemies still take the ultimate impact cleanly (skipped for interactive dual clash)
+    if (s.style !== 'dual_ult_clash') {
+      for (const tg of s.targets) {
+        if (!tg.destroyed) {
+          const bot = this.bots.find(b => b.id === tg.botId);
+          if (bot && bot.isAlive) {
+            const applied = this.damageBot(bot, 9999, true, 'ultimate');
+            this.totalDamage += applied;
+            this.shotsHit += 1;
+          }
+          tg.destroyed = true;
+        }
+      }
+    }
+    if (!s.regenFired && s.style !== 'kamehameha' && s.style !== 'dual_ult_clash') {
+      this.worldSimulator?.triggerCinematicWorldRegen(s.origin, s.regenColor);
+      s.regenFired = true;
+    }
+    if (s.finisherMesh) {
+      this.scene.remove(s.finisherMesh);
+      s.finisherMesh.traverse(obj => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
+          obj.geometry?.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
+          else obj.material?.dispose();
+        }
+      });
+      s.finisherMesh = null;
+    }
+    if (s.auraRing) {
+      this.scene.remove(s.auraRing);
+      s.auraRing.geometry.dispose();
+      (s.auraRing.material as THREE.Material).dispose();
+      s.auraRing = null;
+    }
+    if (s.chargePillar) {
+      this.scene.remove(s.chargePillar);
+      s.chargePillar.geometry.dispose();
+      (s.chargePillar.material as THREE.Material).dispose();
+      s.chargePillar = null;
+    }
+    if (s.kameChargeOrb) {
+      this.scene.remove(s.kameChargeOrb);
+      s.kameChargeOrb.geometry.dispose();
+      (s.kameChargeOrb.material as THREE.Material).dispose();
+      s.kameChargeOrb = null;
+    }
+    if (s.kameBeamGroup) {
+      this.scene.remove(s.kameBeamGroup);
+      s.kameBeamGroup.traverse(obj => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry?.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
+          else obj.material?.dispose();
+        }
+      });
+      s.kameBeamGroup = null;
+    }
+    if (s.kameExplosionMesh) {
+      this.scene.remove(s.kameExplosionMesh);
+      s.kameExplosionMesh.geometry.dispose();
+      (s.kameExplosionMesh.material as THREE.Material).dispose();
+      s.kameExplosionMesh = null;
+    }
+    if (s.dualOrbBlue) {
+      this.scene.remove(s.dualOrbBlue);
+      s.dualOrbBlue.geometry.dispose();
+      (s.dualOrbBlue.material as THREE.Material).dispose();
+      s.dualOrbBlue = null;
+    }
+    if (s.dualOrbRed) {
+      this.scene.remove(s.dualOrbRed);
+      s.dualOrbRed.geometry.dispose();
+      (s.dualOrbRed.material as THREE.Material).dispose();
+      s.dualOrbRed = null;
+    }
+    if (s.batch1PropRig) {
+      this.scene.remove(s.batch1PropRig.group);
+      s.batch1PropRig.dispose();
+      s.batch1PropRig = null;
+    }
+    if (s.batch2PropRig) {
+      this.scene.remove(s.batch2PropRig.group);
+      s.batch2PropRig.dispose();
+      s.batch2PropRig = null;
+    }
+    if (s.batch3PropRig) {
+      this.scene.remove(s.batch3PropRig.group);
+      s.batch3PropRig.dispose();
+      s.batch3PropRig = null;
+    }
+    if (s.batch4PropRig) {
+      this.scene.remove(s.batch4PropRig.group);
+      s.batch4PropRig.dispose();
+      s.batch4PropRig = null;
+    }
+    if (s.batch5PropRig) {
+      this.scene.remove(s.batch5PropRig.group);
+      s.batch5PropRig.dispose();
+      s.batch5PropRig = null;
+    }
+    if (s.batch6PropRig) {
+      this.scene.remove(s.batch6PropRig.group);
+      s.batch6PropRig.dispose();
+      s.batch6PropRig = null;
+    }
+    if (s.batch7PropRig) {
+      this.scene.remove(s.batch7PropRig.group);
+      s.batch7PropRig.dispose();
+      s.batch7PropRig = null;
+    }
+    if (s.batch8PropRig) {
+      this.scene.remove(s.batch8PropRig.group);
+      s.batch8PropRig.dispose();
+      s.batch8PropRig = null;
+    }
+    if (s.clashRivalMesh) {
+      this.scene.remove(s.clashRivalMesh);
+      s.clashRivalMesh.traverse(obj => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
+          obj.geometry?.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
+          else obj.material?.dispose();
+        }
+      });
+      s.clashRivalMesh = null;
+    }
+    const disposeClashObj = (root: THREE.Object3D | null | undefined) => {
+      if (!root) return;
+      this.scene.remove(root);
+      root.traverse(obj => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
+          obj.geometry?.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
+          else obj.material?.dispose();
+        }
+      });
+    };
+    disposeClashObj(s.clashGoldBeam);
+    s.clashGoldBeam = null;
+    disposeClashObj(s.clashRedBeam);
+    s.clashRedBeam = null;
+    disposeClashObj(s.clashOrb);
+    s.clashOrb = null;
+    disposeClashObj(s.clashGoldAuraRing);
+    s.clashGoldAuraRing = null;
+    disposeClashObj(s.clashRedAuraRing);
+    s.clashRedAuraRing = null;
+    disposeClashObj(s.clashLightningGroup);
+    s.clashLightningGroup = null;
+    for (const b of this.bots) {
+      b.mesh.visible = b.isAlive;
+    }
+    if (this.playerMesh) {
+      this.playerMesh.visible = this.isThirdPerson;
+      this.playerMesh.traverse(obj => {
+        if (typeof obj.name === 'string' && obj.name.startsWith('Weapon_')) {
+          obj.visible = true;
+        }
+      });
+      const lLeg = this.playerMesh.userData?.leftLegGroup as THREE.Object3D | undefined;
+      const rLeg = this.playerMesh.userData?.rightLegGroup as THREE.Object3D | undefined;
+      const lArm = this.playerMesh.userData?.leftArmGroup as THREE.Object3D | undefined;
+      const rArm = this.playerMesh.userData?.rightArmGroup as THREE.Object3D | undefined;
+      if (lLeg) lLeg.rotation.x = 0;
+      if (rLeg) rLeg.rotation.x = 0;
+      if (lArm) {
+        lArm.rotation.x = -0.08;
+        lArm.rotation.z = 0;
+      }
+      if (rArm) {
+        rArm.rotation.x = -0.08;
+        rArm.rotation.z = 0;
+      }
+    }
+    if (this.weaponMesh) {
+      this.weaponMesh.visible = !this.isThirdPerson;
+    }
+    const finishedStyle = s.style;
+    this.ultimateCinematic = null;
+    this.callbacks.onDualUltimateClashChanged?.(null);
+    this.callbacks.onUltimateCinematicChanged?.(null);
+
+    if (finishedStyle === 'jinwoo_shadow_monarch' && !this.isDisposed && this.isMatchRunning && !this.deferredVictoryPending) {
+      this.spawnPersistentShadowArmy(15.0);
+    }
+
+    if (this.deferredVictoryPending && this.isMatchRunning) {
+      this.deferredVictoryPending = false;
+      this.flushAbilityTelemetry();
+      this.isMatchRunning = false;
+      soundEngine.playAnnouncer('victory');
+      this.callbacks.onMatchOver(this.operatorName, true);
+      const stats = this.buildEndOfMatchStats(true);
+      this.callbacks.onMatchOverWithStats?.(stats);
+    }
+  }
+
+  private handleNetworkClashEvent(ev: ClashNetworkEvent) {
+    if (!this.isMatchRunning || this.isDisposed) return;
+    if (ev.type === 'clash:start') {
+      const localId = multiplayerClient.getClientId();
+      const localIsP1 = Boolean(localId && ev.p1Id === localId);
+      const opponentName = localIsP1 ? ev.p2Name : ev.p1Name;
+      const opponentColor = localIsP1 ? ev.p2Color : ev.p1Color;
+      this.startDualUltimateClash({
+        clashId: ev.clashId,
+        isNetworked: true,
+        localIsP1,
+        opponentName,
+        opponentColor,
+      });
+    } else if (ev.type === 'clash:progress') {
+      const s = this.ultimateCinematic;
+      if (!s || !s.active || s.style !== 'dual_ult_clash' || s.clashId !== ev.clashId) return;
+      s.clashGoldPct = (s.clashLocalIsP1 ? ev.p1Ratio : 1 - ev.p1Ratio) * 100;
+      s.clashTapCount = s.clashLocalIsP1 ? ev.p1Taps : ev.p2Taps;
+      s.clashRivalTapCount = s.clashLocalIsP1 ? ev.p2Taps : ev.p1Taps;
+      s.clashRivalFaster = (s.clashRivalTapCount ?? 0) > (s.clashTapCount ?? 0);
+    } else if (ev.type === 'clash:resolve') {
+      const s = this.ultimateCinematic;
+      if (!s || !s.active || s.style !== 'dual_ult_clash' || s.clashId !== ev.clashId) return;
+      const localId = multiplayerClient.getClientId();
+      s.clashOutcome = ev.winnerId === localId ? 'player_win' : 'rival_win';
+      s.clashGoldPct = (s.clashLocalIsP1 ? ev.p1Ratio : 1 - ev.p1Ratio) * 100;
+    }
+  }
+
+  private tryTriggerDuelClashOnUlt(accentColor: string): boolean {
+    if (!this.isMatchRunning || this.ultimateCinematic?.active) return false;
+    if (this.roomCode) {
+      multiplayerClient.activateUltimateClash(this.operatorName, accentColor);
+    }
+    const duelBot = this.bots.find(b => b.isAlive);
+    if (this.gameMode === 'duel_1v1' && duelBot && (duelBot.ultWindowTimer > 0 || duelBot.ultCharge >= 55)) {
+      duelBot.ultCharge = 0;
+      duelBot.ultWindowTimer = 0;
+      this.emitDuelOpponentStatus();
+      this.startDualUltimateClash({
+        clashId: `duel_${Date.now()}`,
+        isNetworked: false,
+        localIsP1: true,
+        opponentBotId: duelBot.id,
+        opponentName: duelBot.name,
+        opponentColor: '#ef4444',
+      });
+      return true;
+    }
+    return false;
+  }
+
+  private startDualUltimateClash(opts: {
+    clashId: string;
+    isNetworked: boolean;
+    localIsP1: boolean;
+    opponentBotId?: string;
+    opponentName: string;
+    opponentColor: string;
+  }) {
+    if (this.ultimateCinematic) this.skipUltimateCinematic();
+
+    const groundY = this.worldSimulator
+      ? this.worldSimulator.getGroundHeightAt(this.playerPos.x, this.playerPos.z)
+      : 0;
+    const origin = new THREE.Vector3(this.playerPos.x, groundY, this.playerPos.z);
+    const fwd = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+
+    this.bots.forEach(b => {
+      b.mesh.visible = false;
+    });
+
+    const botRef = (opts.opponentBotId ? this.bots.find(b => b.id === opts.opponentBotId) : null) || this.bots[0];
+    const rivalSkin = this.operator.skins[1 % this.operator.skins.length] || this.operator.skins[0];
+    const clashRivalMesh = botRef?.isWitch
+      ? createWitchMesh(0)
+      : createOperatorMesh(rivalSkin, this.weapons[0]);
+    clashRivalMesh.position.copy(origin).addScaledVector(fwd, 4.7);
+    clashRivalMesh.rotation.set(0, this.playerYaw, 0);
+    clashRivalMesh.traverse(obj => {
+      if (typeof obj.name === 'string' && obj.name.startsWith('Weapon_')) {
+        obj.visible = false;
+      }
+    });
+    this.scene.add(clashRivalMesh);
+
+    const buildClashBeamGroup = (outerHex: string, coneHex: string): THREE.Group => {
+      const grp = new THREE.Group();
+      const coreGeo = new THREE.CylinderGeometry(0.14, 0.2, 1, 16, 1, true);
+      coreGeo.rotateX(Math.PI / 2);
+      coreGeo.translate(0, 0, 0.5);
+      const core = new THREE.Mesh(
+        coreGeo,
+        new THREE.MeshBasicMaterial({
+          color: '#ffffff',
+          transparent: true,
+          opacity: 0.96,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      const outerGeo = new THREE.CylinderGeometry(0.32, 0.44, 1, 18, 1, true);
+      outerGeo.rotateX(Math.PI / 2);
+      outerGeo.translate(0, 0, 0.5);
+      const outer = new THREE.Mesh(
+        outerGeo,
+        new THREE.MeshBasicMaterial({
+          color: outerHex,
+          transparent: true,
+          opacity: 0.78,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      const auraGeo = new THREE.CylinderGeometry(0.52, 0.68, 1, 16, 1, true);
+      auraGeo.rotateX(Math.PI / 2);
+      auraGeo.translate(0, 0, 0.5);
+      const aura = new THREE.Mesh(
+        auraGeo,
+        new THREE.MeshBasicMaterial({
+          color: coneHex,
+          transparent: true,
+          opacity: 0.34,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      grp.add(outer, core, aura);
+      grp.visible = false;
+      this.scene.add(grp);
+      return grp;
+    };
+
+    const clashGoldBeam = buildClashBeamGroup('#facc15', '#f97316');
+    const clashRedBeam = buildClashBeamGroup('#ef4444', '#b91c1c');
+
+    const clashOrb = new THREE.Mesh(
+      new THREE.SphereGeometry(0.65, 22, 18),
+      new THREE.MeshBasicMaterial({
+        color: '#fef08a',
+        transparent: true,
+        opacity: 0.96,
+        depthWrite: false,
+      })
+    );
+    clashOrb.visible = false;
+    this.scene.add(clashOrb);
+
+    const buildAuraRing = (hex: string): THREE.Mesh => {
+      const m = new THREE.Mesh(
+        new THREE.RingGeometry(0.75, 1.25, 32),
+        new THREE.MeshBasicMaterial({
+          color: hex,
+          transparent: true,
+          opacity: 0.85,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      m.rotation.x = -Math.PI / 2;
+      this.scene.add(m);
+      return m;
+    };
+    const clashGoldAuraRing = buildAuraRing('#facc15');
+    const clashRedAuraRing = buildAuraRing('#ef4444');
+
+    const clashLightningGroup = new THREE.Group();
+    for (let i = 0; i < 6; i++) {
+      const pts: THREE.Vector3[] = [];
+      for (let k = 0; k <= 6; k++) {
+        pts.push(new THREE.Vector3((Math.random() - 0.5) * 0.4, (k / 6) * 1.4, (Math.random() - 0.5) * 0.4));
+      }
+      const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
+      const line = new THREE.Line(
+        lineGeo,
+        new THREE.LineBasicMaterial({
+          color: i % 2 === 0 ? '#fde047' : '#fb7185',
+          transparent: true,
+          opacity: 0.92,
+        })
+      );
+      clashLightningGroup.add(line);
+    }
+    this.scene.add(clashLightningGroup);
+
+    const palette = getHeroCinemaPalette(this.operator.id, this.getCurrentWeapon(), 0, this.quadDamageTimer > 0);
+    palette.waveColor = '#facc15';
+    palette.secondaryWaveColor = '#ef4444';
+
+    const sessionObj: UltimateCinematicSession = {
+      active: true,
+      operatorId: this.operator.id,
+      style: 'dual_ult_clash',
+      title: 'SIMULTANEOUS ULTIMATE CLASH!!',
+      subtitle: `${this.operatorName} vs ${opts.opponentName} — TAP [HIT] TO OVERPOWER!`,
+      accentColor: '#facc15',
+      secondaryColor: '#ef4444',
+      regenColor: '#facc15',
+      duration: 6.5,
+      elapsed: 0,
+      origin,
+      baseYaw: this.playerYaw,
+      aimDir: fwd.clone(),
+      targets: [],
+      chargeSfxFired: false,
+      calloutFired: false,
+      vacuumFired: false,
+      stompFired: false,
+      voiceFired: false,
+      punchFired: false,
+      explosionFired: false,
+      regenFired: false,
+      finisherMesh: null,
+      finisherStart: origin.clone(),
+      finisherEnd: origin.clone(),
+      auraRing: null,
+      chargePillar: null,
+      kameChargeOrb: null,
+      kameBeamGroup: null,
+      kameExplosionMesh: null,
+      dualOrbBlue: null,
+      dualOrbRed: null,
+      palette,
+      voiceKey: 'super',
+      tier: 0,
+      clashId: opts.clashId,
+      clashIsNetworked: opts.isNetworked,
+      clashLocalIsP1: opts.localIsP1,
+      clashOpponentBotId: opts.opponentBotId,
+      clashOpponentName: opts.opponentName,
+      clashOpponentColor: opts.opponentColor,
+      clashGoldPct: 50,
+      clashTapCount: 0,
+      clashRivalTapCount: 0,
+      clashBotTapAccum: 0,
+      clashBotTapRate: 5.8 + Math.random() * 2.2,
+      clashRivalFaster: false,
+      clashOutcome: 'fighting',
+      clashResolved: false,
+      clashLastPunchBeat: -1,
+      clashLastKickBeat: -1,
+      clashRivalMesh,
+      clashGoldBeam,
+      clashRedBeam,
+      clashOrb,
+      clashGoldAuraRing,
+      clashRedAuraRing,
+      clashLightningGroup,
+    };
+    this.ultimateCinematic = sessionObj;
+
+    if (this.playerMesh) {
+      this.playerMesh.visible = true;
+      this.playerMesh.traverse(obj => {
+        if (typeof obj.name === 'string' && obj.name.startsWith('Weapon_')) {
+          obj.visible = false;
+        }
+      });
+    }
+    if (this.weaponMesh) {
+      this.weaponMesh.visible = false;
+    }
+    this.triggerFlowingAura(this.activeSkinOverrideId || this.operator.selectedSkinId, '#facc15', 5.2);
+    soundEngine.playCharacterUltimateVoice(this.operator.id, 'super');
+    soundEngine.playShockwaveImpact(3.4);
+
+    const initialFrame = evaluateUltimateCinematicFrame(sessionObj);
+    this.callbacks.onPowerUpActive('SIMULTANEOUS ULTIMATE CLASH — TAP HIT!', 3.0);
+    this.callbacks.onDualUltimateClashChanged?.({
+      active: true,
+      clashId: opts.clashId,
+      playerName: this.operatorName,
+      rivalName: opts.opponentName,
+      goldPct: 50,
+      playerTaps: 0,
+      rivalTaps: 0,
+      rivalFaster: false,
+      phase: 'punches',
+      remainingSec: 6.5,
+      outcome: 'fighting',
+    });
+    this.callbacks.onUltimateCinematicChanged?.({
+      active: true,
+      title: sessionObj.title,
+      subtitle: sessionObj.subtitle,
+      phaseLabel: initialFrame.phaseLabel,
+      accentColor: '#facc15',
+      progress: 0,
+    });
+  }
+
+  public triggerClashHit() {
+    const s = this.ultimateCinematic;
+    if (!s || !s.active || s.style !== 'dual_ult_clash' || s.elapsed >= 5.85) return;
+    s.clashTapCount = (s.clashTapCount ?? 0) + 1;
+    soundEngine.playGunshot('fist', true);
+    this.screenShake = Math.max(this.screenShake, 0.35);
+    if (s.clashIsNetworked && s.clashId) {
+      multiplayerClient.sendClashTap(s.clashId);
+    } else {
+      s.clashGoldPct = THREE.MathUtils.clamp((s.clashGoldPct ?? 50) + 3.6, 5, 95);
+      s.clashRivalFaster = (s.clashRivalTapCount ?? 0) > s.clashTapCount;
+    }
+  }
+
+  private startUltimateCinematic(cfg: {
+    title: string;
+    subtitle: string;
+    accentColor: string;
+    secondaryColor: string;
+    regenColor: string;
+    voiceKey: string;
+    tier: number;
+    useFist: boolean;
+    style?: UltimateCinematicStyle;
+    duration?: number;
+    aimDir?: THREE.Vector3;
+  }) {
+    if (this.ultimateCinematic) this.skipUltimateCinematic();
+
+    const groundY = this.worldSimulator
+      ? this.worldSimulator.getGroundHeightAt(this.playerPos.x, this.playerPos.z)
+      : 0;
+    const origin = new THREE.Vector3(this.playerPos.x, groundY, this.playerPos.z);
+
+    // Select 3 to 4 nearest surrounding living enemies!
+    const nearest = this.bots
+      .filter(b => b.isAlive)
+      .sort((a, b) => a.pos.distanceTo(origin) - b.pos.distanceTo(origin))
+      .slice(0, 4);
+
+    const activeSkinId = this.activeSkinOverrideId || this.operator.selectedSkinId;
+    const resolvedStyle = cfg.style || resolveHeroCinematicStyle(this.operator.id, cfg.voiceKey, activeSkinId);
+    if (!resolvedStyle) return;
+    const style = resolvedStyle;
+    const isKame = style === 'kamehameha';
+    const isSeriousPunch = style === 'serious_punch';
+    const duration = cfg.duration ?? getCinematicDefaultDuration(style);
+
+    const fwd = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+    const right = new THREE.Vector3(Math.cos(this.playerYaw), 0, -Math.sin(this.playerYaw)).normalize();
+    const aimDir = (cfg.aimDir ? cfg.aimDir.clone() : fwd.clone()).normalize();
+
+    const targets = isSeriousPunch
+      ? nearest.map((bot, idx) => {
+          const spreadAngle = (idx - (nearest.length - 1) * 0.5) * 0.34;
+          const launchDir = fwd
+            .clone()
+            .multiplyScalar(Math.cos(spreadAngle))
+            .addScaledVector(right, Math.sin(spreadAngle));
+          const peakPos = new THREE.Vector3(
+            origin.x + launchDir.x * (7.2 + idx * 1.15),
+            origin.y + 1.8 + (idx % 2) * 0.85,
+            origin.z + launchDir.z * (7.2 + idx * 1.15)
+          );
+          return {
+            botId: bot.id,
+            startPos: bot.pos.clone(),
+            peakPos,
+            destroyed: false,
+            spinAxis: new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize(),
+          };
+        })
+      : nearest.map((bot, idx) => ({
+          botId: bot.id,
+          startPos: bot.pos.clone(),
+          peakPos: bot.pos.clone().add(new THREE.Vector3(0, idx * 0.01, 0)),
+          destroyed: false,
+          spinAxis: new THREE.Vector3(0, 1, 0),
+        }));
+
+    const palette = getHeroCinemaPalette(
+      this.operator.id,
+      this.getCurrentWeapon(),
+      cfg.tier,
+      this.quadDamageTimer > 0
+    );
+    palette.waveColor = cfg.accentColor;
+    palette.secondaryWaveColor = cfg.secondaryColor;
+
+    // Ground charge aura ring
+    const auraRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.9, 1.35, 36),
+      new THREE.MeshBasicMaterial({
+        color: cfg.accentColor,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    auraRing.rotation.x = -Math.PI / 2;
+    auraRing.position.set(origin.x, groundY + 0.14, origin.z);
+    this.scene.add(auraRing);
+
+    // Rising vertical energy pillar for buildup
+    const chargePillar = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.1, 1.6, 16, 20, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: cfg.secondaryColor,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: isKame ? 0.16 : 0.22,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    chargePillar.position.set(origin.x, groundY + 8, origin.z);
+    this.scene.add(chargePillar);
+
+    // Colossal finisher fist mesh is EXCLUSIVELY Saitama's Serious Punch (never reused for other heroes!)
+    let finisherMesh: THREE.Group | null = null;
+    if (isSeriousPunch) {
+      finisherMesh = buildCinemaFistGroup(palette, {
+        userScale: (this.settings.cinemaPunchScale ?? 1.25) * 1.85,
+        isSerious: true,
+        showVapor: (this.settings.cinemaPunchStyle ?? 'realistic_3d') !== 'realistic_3d',
+      });
+      finisherMesh.visible = false;
+      this.scene.add(finisherMesh);
+    }
+
+    // Bespoke 3D prop rig unique to each enabled hero (Batch 1 & Batch 2)
+    const batch1PropRig = buildBatch1PropRig(style);
+    if (batch1PropRig) {
+      batch1PropRig.group.position.copy(origin);
+      this.scene.add(batch1PropRig.group);
+    }
+    const batch2PropRig = buildBatch2PropRig(style);
+    if (batch2PropRig) {
+      batch2PropRig.group.position.copy(origin);
+      this.scene.add(batch2PropRig.group);
+    }
+    const batch3PropRig = buildBatch3PropRig(style);
+    if (batch3PropRig) {
+      batch3PropRig.group.position.copy(origin);
+      this.scene.add(batch3PropRig.group);
+    }
+    const batch4PropRig = buildBatch4PropRig(style);
+    if (batch4PropRig) {
+      batch4PropRig.group.position.copy(origin);
+      this.scene.add(batch4PropRig.group);
+    }
+    const batch5PropRig = buildBatch5PropRig(style);
+    if (batch5PropRig) {
+      batch5PropRig.group.position.copy(origin);
+      this.scene.add(batch5PropRig.group);
+    }
+    const batch6PropRig = buildBatch6PropRig(style);
+    if (batch6PropRig) {
+      batch6PropRig.group.position.copy(origin);
+      this.scene.add(batch6PropRig.group);
+    }
+    const batch7PropRig = buildBatch7PropRig(style, activeSkinId);
+    if (batch7PropRig) {
+      batch7PropRig.group.position.copy(origin);
+      this.scene.add(batch7PropRig.group);
+    }
+    const batch8PropRig = buildBatch8PropRig(style);
+    if (batch8PropRig) {
+      batch8PropRig.group.position.copy(origin);
+      this.scene.add(batch8PropRig.group);
+    }
+
+    // Kamehameha multi-layered volumetric beam + Ki charge orb + detonation sphere
+    let kameChargeOrb: THREE.Mesh | null = null;
+    let kameBeamGroup: THREE.Group | null = null;
+    let kameExplosionMesh: THREE.Mesh | null = null;
+    if (isKame) {
+      kameChargeOrb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.36, 20, 16),
+        new THREE.MeshBasicMaterial({
+          color: cfg.secondaryColor,
+          transparent: true,
+          opacity: 0.92,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      kameChargeOrb.visible = false;
+      this.scene.add(kameChargeOrb);
+    }
+
+    if (isKame) {
+      kameBeamGroup = new THREE.Group();
+      const beamLen = 36;
+      const coreGeo = new THREE.CylinderGeometry(0.28, 0.38, beamLen, 18, 1, true);
+      coreGeo.rotateX(Math.PI / 2);
+      coreGeo.translate(0, 0, beamLen * 0.5);
+      const coreMesh = new THREE.Mesh(
+        coreGeo,
+        new THREE.MeshBasicMaterial({
+          color: '#ffffff',
+          transparent: true,
+          opacity: 0.98,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+
+      const outerGeo = new THREE.CylinderGeometry(0.76, 1.08, beamLen, 20, 1, true);
+      outerGeo.rotateX(Math.PI / 2);
+      outerGeo.translate(0, 0, beamLen * 0.5);
+      const outerMesh = new THREE.Mesh(
+        outerGeo,
+        new THREE.MeshBasicMaterial({
+          color: '#38bdf8',
+          transparent: true,
+          opacity: 0.48,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+
+      const coneAGeo = new THREE.ConeGeometry(2.15, 4.8, 22, 1, true);
+      coneAGeo.rotateX(-Math.PI / 2);
+      coneAGeo.translate(0, 0, 2.4);
+      const coneAMesh = new THREE.Mesh(
+        coneAGeo,
+        new THREE.MeshBasicMaterial({
+          color: '#bae6fd',
+          transparent: true,
+          opacity: 0.42,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+
+      const coneBGeo = new THREE.ConeGeometry(3.1, 7.2, 22, 1, true);
+      coneBGeo.rotateX(Math.PI / 2);
+      coneBGeo.translate(0, 0, 4.2);
+      const coneBMesh = new THREE.Mesh(
+        coneBGeo,
+        new THREE.MeshBasicMaterial({
+          color: '#0284c7',
+          transparent: true,
+          opacity: 0.28,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+
+      kameBeamGroup.add(coreMesh, outerMesh, coneAMesh, coneBMesh);
+      kameBeamGroup.visible = false;
+      this.scene.add(kameBeamGroup);
+
+      kameExplosionMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(2.6, 22, 16),
+        new THREE.MeshBasicMaterial({
+          color: '#7dd3fc',
+          transparent: true,
+          opacity: 0.0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      kameExplosionMesh.visible = false;
+      this.scene.add(kameExplosionMesh);
+    }
+
+    // Legacy dual orbs replaced by Hollow Purple bespoke prop rig
+    const dualOrbBlue: THREE.Mesh | null = null;
+    const dualOrbRed: THREE.Mesh | null = null;
+
+    const finisherStart = new THREE.Vector3(origin.x, origin.y + 1.45, origin.z);
+    const finisherEnd = targets.length > 0
+      ? targets.reduce((acc, tg) => acc.add(tg.peakPos), new THREE.Vector3()).divideScalar(targets.length)
+      : origin.clone().addScaledVector(fwd, 18).add(new THREE.Vector3(0, 12, 0));
+
+    const sessionObj: UltimateCinematicSession = {
+      active: true,
+      operatorId: this.operator.id,
+      style,
+      title: cfg.title,
+      subtitle: cfg.subtitle,
+      accentColor: cfg.accentColor,
+      secondaryColor: cfg.secondaryColor,
+      regenColor: cfg.regenColor,
+      duration,
+      elapsed: 0,
+      origin,
+      baseYaw: this.playerYaw,
+      aimDir,
+      targets,
+      chargeSfxFired: false,
+      calloutFired: false,
+      vacuumFired: false,
+      stompFired: false,
+      voiceFired: false,
+      punchFired: false,
+      explosionFired: false,
+      regenFired: false,
+      finisherMesh,
+      finisherStart,
+      finisherEnd,
+      auraRing,
+      chargePillar,
+      kameChargeOrb,
+      kameBeamGroup,
+      kameExplosionMesh,
+      dualOrbBlue,
+      dualOrbRed,
+      batch1PropRig,
+      batch2PropRig,
+      batch3PropRig,
+      batch4PropRig,
+      batch5PropRig,
+      batch6PropRig,
+      batch7PropRig,
+      batch8PropRig,
+      palette,
+      voiceKey: cfg.voiceKey,
+      tier: cfg.tier,
+    };
+    this.ultimateCinematic = sessionObj;
+
+    // ALWAYS show hero mesh & hide first-person weapon during the full cinematic!
+    if (this.playerMesh) {
+      this.playerMesh.visible = true;
+    }
+    if (this.weaponMesh) {
+      this.weaponMesh.visible = false;
+    }
+    this.triggerFlowingAura(this.activeSkinOverrideId || this.operator.selectedSkinId, cfg.accentColor, isKame ? 3.8 : 5.2);
+
+    if (this.operator.id === 'saitama' && this.playerMesh?.userData?.isSaitamaV2) {
+      setSaitamaExpression(this.playerMesh, 'ultimate');
+    }
+
+    const initialFrame = evaluateUltimateCinematicFrame(sessionObj);
+    this.callbacks.onPowerUpActive(cfg.title, 3.0);
+    this.callbacks.onUltimateCinematicChanged?.({
+      active: true,
+      title: cfg.title,
+      subtitle: cfg.subtitle,
+      phaseLabel: initialFrame.phaseLabel,
+      accentColor: cfg.accentColor,
+      progress: 0,
+    });
+  }
+
+  private updateUltimateCinematic(delta: number) {
+    const s = this.ultimateCinematic;
+    if (!s) return;
+
+    s.elapsed += delta;
+    const style = s.style;
+    const isKame = style === 'kamehameha';
+    const isSeriousPunch = style === 'serious_punch';
+    const cues = getCinematicCueTimes(style);
+    const frame = evaluateUltimateCinematicFrame(s);
+    const beamDir = (s.aimDir ? s.aimDir.clone() : new THREE.Vector3(-Math.sin(s.baseYaw), 0, -Math.cos(s.baseYaw))).normalize();
+    const horizFwd = beamDir.clone().setY(0);
+    if (horizFwd.lengthSq() < 0.001) horizFwd.set(-Math.sin(s.baseYaw), 0, -Math.cos(s.baseYaw));
+    horizFwd.normalize();
+    const rightVec = new THREE.Vector3(horizFwd.z, 0, -horizFwd.x).normalize();
+
+    if (style === 'dual_ult_clash') {
+      const t = s.elapsed;
+      const o = s.origin;
+      if (!s.clashIsNetworked && t < 5.85) {
+        s.clashBotTapAccum = (s.clashBotTapAccum ?? 0) + delta * (s.clashBotTapRate ?? 6.2);
+        while (s.clashBotTapAccum >= 1) {
+          s.clashBotTapAccum -= 1;
+          s.clashRivalTapCount = (s.clashRivalTapCount ?? 0) + 1;
+          s.clashGoldPct = THREE.MathUtils.clamp((s.clashGoldPct ?? 50) - 2.9, 5, 95);
+        }
+        s.clashRivalFaster = (s.clashRivalTapCount ?? 0) > (s.clashTapCount ?? 0);
+      }
+
+      let pFwdDist = 0.3;
+      let rFwdDist = 4.7;
+      let pLatOffset = 0;
+      let rLatOffset = 0;
+      let pYOffset = frame.heroPosOffsetY;
+      let rYOffset = frame.heroPosOffsetY;
+      let pPitch = frame.heroPitch;
+      let rPitch = frame.heroPitch;
+      let pYaw = s.baseYaw + Math.PI + frame.heroYawOffset;
+      let rYaw = s.baseYaw - frame.heroYawOffset;
+      let hudPhase: 'punches' | 'kicks' | 'beams' | 'resolve' = 'punches';
+
+      if (t < 1.8) {
+        hudPhase = 'punches';
+        const punchBeat = Math.floor(t / 0.3);
+        const beatF = (t % 0.3) / 0.3;
+        const snap = Math.sin(beatF * Math.PI);
+        const drift = Math.sin(t * 2.2) * 0.45;
+        const isPlayerPush = punchBeat % 2 === 0;
+        const lunge = snap * 0.38;
+        pFwdDist = 1.72 + drift + (isPlayerPush ? lunge : -lunge * 0.35);
+        rFwdDist = 2.68 + drift + (isPlayerPush ? lunge * 0.35 : -lunge);
+        pLatOffset = Math.sin(t * 6.5) * 0.22;
+        rLatOffset = -pLatOffset;
+        pYOffset = 0.08 + 0.22 * snap;
+        rYOffset = 0.08 + 0.22 * (1 - snap * 0.5);
+
+        if (punchBeat !== s.clashLastPunchBeat) {
+          s.clashLastPunchBeat = punchBeat;
+          soundEngine.playGunshot('fist', true);
+          const hitMid = o
+            .clone()
+            .addScaledVector(horizFwd, (pFwdDist + rFwdDist) * 0.5)
+            .add(new THREE.Vector3(0, 1.32 + pYOffset, 0));
+          this.spawnSigilRing(hitMid, punchBeat % 2 === 0 ? '#facc15' : '#ef4444', 4.5, 220);
+          this.cinemaMistManager?.spawnImpactBurst(
+            hitMid,
+            punchBeat % 2 === 0 ? '#facc15' : '#ef4444',
+            '#ffffff',
+            1.85,
+            true,
+            { useMist: true, useLightning: true, useShards: true, secondaryColor: '#fde047' }
+          );
+          this.worldSimulator?.triggerCameraShake(1.25, 0.18);
+        }
+      } else if (t < 3.8) {
+        hudPhase = 'kicks';
+        const kt = t - 1.8;
+        const kickBeat = Math.floor(kt / 0.5);
+        const beatF = (kt % 0.5) / 0.5;
+        const snap = Math.sin(beatF * Math.PI);
+        const isEven = kickBeat % 2 === 0;
+        pFwdDist = 1.65 + (isEven ? snap * 0.42 : -snap * 0.22);
+        rFwdDist = 2.95 + (isEven ? snap * 0.22 : -snap * 0.42);
+        pLatOffset = Math.cos(kt * 4.4) * 0.34;
+        rLatOffset = -pLatOffset;
+        pYOffset = 0.42 + (isEven ? 1.05 * snap : 0.45 * snap);
+        rYOffset = 0.42 + (isEven ? 0.45 * snap : 1.05 * snap);
+        pYaw = s.baseYaw + Math.PI + (isEven ? beatF * Math.PI * 1.4 : -frame.heroYawOffset);
+        rYaw = s.baseYaw + (isEven ? frame.heroYawOffset : -beatF * Math.PI * 1.4);
+
+        if (kickBeat !== s.clashLastKickBeat) {
+          s.clashLastKickBeat = kickBeat;
+          soundEngine.playShockwaveImpact(2.9);
+          const hitMid = o
+            .clone()
+            .addScaledVector(horizFwd, (pFwdDist + rFwdDist) * 0.5)
+            .add(new THREE.Vector3(0, 1.45 + (pYOffset + rYOffset) * 0.5, 0));
+          this.spawnSigilRing(hitMid, kickBeat % 2 === 0 ? '#facc15' : '#ef4444', 8.0, 380);
+          this.cinemaMistManager?.spawnImpactBurst(
+            hitMid,
+            '#fde047',
+            '#ef4444',
+            2.65,
+            true,
+            { useMist: true, useLightning: true, useShards: true, secondaryColor: '#ffffff' }
+          );
+          this.worldSimulator?.triggerCameraShake(1.85, 0.26);
+        }
+      } else if (t < 5.85) {
+        hudPhase = 'beams';
+        pFwdDist = 0.3;
+        rFwdDist = 4.7;
+        const goldRatio = THREE.MathUtils.clamp((s.clashGoldPct ?? 50) / 100, 0.08, 0.92);
+        const pPalm = o.clone().addScaledVector(horizFwd, 0.92).add(new THREE.Vector3(0, 1.24 + pYOffset, 0));
+        const rPalm = o.clone().addScaledVector(horizFwd, 4.08).add(new THREE.Vector3(0, 1.24 + rYOffset, 0));
+        const midPt = new THREE.Vector3().lerpVectors(pPalm, rPalm, goldRatio);
+        const pulse = 1 + Math.sin(t * 36) * 0.16;
+        if (s.clashGoldBeam) {
+          s.clashGoldBeam.visible = true;
+          s.clashGoldBeam.position.copy(pPalm);
+          s.clashGoldBeam.lookAt(midPt);
+          s.clashGoldBeam.scale.set(pulse, pulse, Math.max(0.25, pPalm.distanceTo(midPt)));
+        }
+        if (s.clashRedBeam) {
+          s.clashRedBeam.visible = true;
+          s.clashRedBeam.position.copy(rPalm);
+          s.clashRedBeam.lookAt(midPt);
+          s.clashRedBeam.scale.set(pulse, pulse, Math.max(0.25, rPalm.distanceTo(midPt)));
+        }
+        if (s.clashOrb) {
+          s.clashOrb.visible = true;
+          s.clashOrb.position.copy(midPt);
+          s.clashOrb.scale.setScalar(1.25 + Math.sin(t * 30) * 0.32);
+        }
+        if (s.clashLightningGroup) {
+          s.clashLightningGroup.visible = true;
+          s.clashLightningGroup.position.copy(midPt);
+          s.clashLightningGroup.rotation.set(t * 7, t * 11, t * 5);
+          s.clashLightningGroup.scale.setScalar(1.1 + Math.sin(t * 26) * 0.35);
+        }
+      } else {
+        hudPhase = 'resolve';
+        const goldPct = s.clashGoldPct ?? 50;
+        const playerWon =
+          s.clashOutcome === 'player_win'
+            ? true
+            : s.clashOutcome === 'rival_win'
+            ? false
+            : goldPct >= 50;
+        const ep = (t - 5.85) / Math.max(0.01, s.duration - 5.85);
+        const knock = Math.min(1, ep * 1.6);
+        pFwdDist = playerWon ? 0.3 + knock * 0.9 : 0.3 - knock * 2.4;
+        rFwdDist = playerWon ? 4.7 + knock * 2.4 : 4.7 - knock * 0.9;
+        pYOffset = playerWon ? Math.sin(ep * Math.PI) * 0.35 : Math.sin(knock * Math.PI) * 0.85;
+        rYOffset = playerWon ? Math.sin(knock * Math.PI) * 0.85 : Math.sin(ep * Math.PI) * 0.35;
+        pPitch = playerWon ? -0.18 : 0.45 * knock;
+        rPitch = playerWon ? 0.45 * knock : -0.18;
+
+        if (s.clashGoldBeam) s.clashGoldBeam.visible = false;
+        if (s.clashRedBeam) s.clashRedBeam.visible = false;
+        if (s.clashLightningGroup) s.clashLightningGroup.visible = ep < 0.6;
+        if (s.clashOrb) {
+          s.clashOrb.visible = true;
+          s.clashOrb.scale.setScalar(1.8 + ep * 4.5);
+          (s.clashOrb.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 1 - ep);
+        }
+        if (!s.clashResolved) {
+          s.clashResolved = true;
+          s.clashOutcome = playerWon ? 'player_win' : 'rival_win';
+          soundEngine.playUltimateExplosion(1.35, 'plasma');
+          soundEngine.playShockwaveImpact(4.8);
+          this.worldSimulator?.triggerCameraShake(3.2, 0.9);
+          const dominance = Math.abs(goldPct - 50) / 50;
+          const clashDmg = Math.min(20, Math.max(15, Math.round(15 + dominance * 5)));
+          const blastPt = o.clone().addScaledVector(horizFwd, playerWon ? 4.4 : 0.8).add(new THREE.Vector3(0, 1.4, 0));
+          this.cinemaMistManager?.spawnImpactBurst(
+            blastPt,
+            playerWon ? '#facc15' : '#ef4444',
+            '#ffffff',
+            3.5,
+            true,
+            { useMist: true, useLightning: true, useShards: true, secondaryColor: '#ffffff' }
+          );
+          const targetBot =
+            (s.clashOpponentBotId ? this.bots.find(b => b.id === s.clashOpponentBotId && b.isAlive) : null) ||
+            this.bots.find(b => b.isAlive);
+          if (playerWon && targetBot) {
+            const applied = this.damageBot(targetBot, clashDmg, true, 'clash_win');
+            this.totalDamage += applied;
+            this.shotsHit += 1;
+            this.callbacks.onHitmarker(true, applied);
+            this.callbacks.onPowerUpActive(`CLASH VICTORY! -${applied}% HP!`, 2.6);
+          } else if (!playerWon) {
+            const rivalName = s.clashOpponentName || targetBot?.name || 'Rival';
+            this.damagePlayer(clashDmg, rivalName, 'Ultimate Clash', 'clash_win', true);
+            this.callbacks.onPowerUpActive(`CLASH OVERPOWERED! -${clashDmg}% HP`, 2.6);
+          }
+        }
+      }
+
+      if (t < 3.8 && s.clashLightningGroup) {
+        s.clashLightningGroup.visible = true;
+        s.clashLightningGroup.position.set(
+          o.x + horizFwd.x * ((pFwdDist + rFwdDist) * 0.5),
+          o.y + 0.85 + (pYOffset + rYOffset) * 0.5,
+          o.z + horizFwd.z * ((pFwdDist + rFwdDist) * 0.5)
+        );
+        s.clashLightningGroup.rotation.set(t * 9, t * 13, t * 7);
+        s.clashLightningGroup.scale.setScalar(0.85 + Math.sin(t * 28) * 0.25);
+      }
+
+      if (this.playerMesh) {
+        this.playerMesh.visible = true;
+        this.playerMesh.position.set(
+          o.x + horizFwd.x * pFwdDist + rightVec.x * pLatOffset,
+          o.y + pYOffset,
+          o.z + horizFwd.z * pFwdDist + rightVec.z * pLatOffset
+        );
+        this.playerMesh.rotation.set(pPitch, pYaw, 0);
+        const lLeg = this.playerMesh.userData?.leftLegGroup as THREE.Object3D | undefined;
+        const rLeg = this.playerMesh.userData?.rightLegGroup as THREE.Object3D | undefined;
+        const lArm = this.playerMesh.userData?.leftArmGroup as THREE.Object3D | undefined;
+        const rArm = this.playerMesh.userData?.rightArmGroup as THREE.Object3D | undefined;
+        if (lLeg) lLeg.rotation.x = frame.leftLegRotX;
+        if (rLeg) rLeg.rotation.x = frame.rightLegRotX;
+        if (lArm) {
+          lArm.rotation.x = frame.leftArmRotX;
+          lArm.rotation.z = frame.leftArmRotZ;
+        }
+        if (rArm) {
+          rArm.rotation.x = frame.rightArmRotX;
+          rArm.rotation.z = frame.rightArmRotZ;
+        }
+        if (s.clashGoldAuraRing) {
+          s.clashGoldAuraRing.position.set(this.playerMesh.position.x, o.y + 0.08, this.playerMesh.position.z);
+          s.clashGoldAuraRing.scale.setScalar(1.0 + Math.sin(t * 20) * 0.16);
+        }
+      }
+      if (s.clashRivalMesh) {
+        s.clashRivalMesh.visible = true;
+        s.clashRivalMesh.position.set(
+          o.x + horizFwd.x * rFwdDist + rightVec.x * rLatOffset,
+          o.y + rYOffset,
+          o.z + horizFwd.z * rFwdDist + rightVec.z * rLatOffset
+        );
+        s.clashRivalMesh.rotation.set(rPitch, rYaw, 0);
+        const lLeg = s.clashRivalMesh.userData?.leftLegGroup as THREE.Object3D | undefined;
+        const rLeg = s.clashRivalMesh.userData?.rightLegGroup as THREE.Object3D | undefined;
+        const lArm = s.clashRivalMesh.userData?.leftArmGroup as THREE.Object3D | undefined;
+        const rArm = s.clashRivalMesh.userData?.rightArmGroup as THREE.Object3D | undefined;
+        if (lLeg) lLeg.rotation.x = frame.rightLegRotX;
+        if (rLeg) rLeg.rotation.x = frame.leftLegRotX;
+        if (lArm) {
+          lArm.rotation.x = frame.rightArmRotX;
+          lArm.rotation.z = -frame.rightArmRotZ;
+        }
+        if (rArm) {
+          rArm.rotation.x = frame.leftArmRotX;
+          rArm.rotation.z = -frame.leftArmRotZ;
+        }
+        if (s.clashRedAuraRing) {
+          s.clashRedAuraRing.position.set(s.clashRivalMesh.position.x, o.y + 0.08, s.clashRivalMesh.position.z);
+          s.clashRedAuraRing.scale.setScalar(1.0 + Math.cos(t * 20) * 0.16);
+        }
+      }
+
+      if (this.ultimateActionLight) {
+        this.ultimateActionLight.color.set(t >= 3.8 && (s.clashGoldPct ?? 50) < 50 ? '#ef4444' : '#facc15');
+        this.ultimateActionLight.position.set(o.x + horizFwd.x * 2.5, o.y + 2.6, o.z + horizFwd.z * 2.5);
+        this.ultimateActionLight.intensity = 38 + Math.sin(t * 28) * 12;
+      }
+
+      const simShake = this.worldSimulator?.sampleCameraShake() ?? { pitchOffset: 0, yawOffset: 0, rollOffset: 0 };
+      const camRay = frame.camPos.clone().sub(frame.camLookAt);
+      const fullDist = camRay.length();
+      const safeCamPos = frame.camPos.clone();
+      if (fullDist > 0.01 && this.builtMap) {
+        const clippedDist = clipCameraRayAgainstObstacles(
+          frame.camLookAt,
+          frame.camPos,
+          this.builtMap.obstacles,
+          this.snappedFloraIds
+        );
+        if (clippedDist < fullDist) {
+          safeCamPos.copy(frame.camLookAt).addScaledVector(camRay.divideScalar(fullDist), Math.max(1.25, clippedDist));
+        }
+      }
+      const groundAtCam = this.worldSimulator
+        ? this.worldSimulator.getGroundHeightAt(safeCamPos.x, safeCamPos.z)
+        : 0;
+      safeCamPos.y = Math.max(groundAtCam + 0.52, safeCamPos.y + simShake.pitchOffset * 1.4);
+      this.camera.position.copy(safeCamPos);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, frame.camFov, 10, delta);
+      this.camera.updateProjectionMatrix();
+      this.camera.lookAt(frame.camLookAt);
+
+      this.callbacks.onDualUltimateClashChanged?.({
+        active: true,
+        clashId: s.clashId || 'duel_clash',
+        playerName: this.operatorName,
+        rivalName: s.clashOpponentName || 'Rival',
+        goldPct: Math.round(s.clashGoldPct ?? 50),
+        playerTaps: s.clashTapCount ?? 0,
+        rivalTaps: s.clashRivalTapCount ?? 0,
+        rivalFaster: Boolean(s.clashRivalFaster),
+        phase: hudPhase,
+        remainingSec: Math.max(0, Number((5.85 - t).toFixed(1))),
+        outcome: s.clashOutcome || 'fighting',
+      });
+      this.callbacks.onUltimateCinematicChanged?.({
+        active: true,
+        title: s.title,
+        subtitle: s.subtitle,
+        phaseLabel: frame.phaseLabel,
+        accentColor: '#facc15',
+        progress: Math.min(1, s.elapsed / s.duration),
+      });
+      if (s.elapsed >= s.duration) {
+        this.skipUltimateCinematic();
+      }
+      return;
+    }
+
+    // 0. Trigger Ground Rumble + Ascending Charge Riser right at t=0.05s
+    if (!s.chargeSfxFired && s.elapsed >= 0.05) {
+      s.chargeSfxFired = true;
+      if (style === 'zenitsu_flaming_thunder') {
+        soundEngine.playZenitsuBreathInhale();
+        soundEngine.playZenitsuOverdriveCharge();
+        soundEngine.duckMusic(0.04, 2.7, 0.03, 0.4);
+      } else if (style === 'tanjiro_sun_halo_dragon') {
+        soundEngine.playTanjiroWaterFlux();
+        soundEngine.duckMusic(0.08, 3.0, 0.04, 0.5);
+      } else if (style === 'muzan_black_blood') {
+        soundEngine.playMuzanEclipseIntro();
+        soundEngine.duckMusic(0.05, 3.4, 0.04, 0.6);
+      } else if (style === 'rimuru_void_azathoth') {
+        soundEngine.playRimuruMegiddoIntro();
+        soundEngine.duckMusic(0.08, 3.6, 0.04, 0.55);
+      } else if (style === 'jinwoo_shadow_monarch') {
+        soundEngine.playJinwooSystemAlert();
+        soundEngine.duckMusic(0.06, 3.8, 0.04, 0.55);
+      } else {
+        soundEngine.playUltimatePhaseSfx(s.operatorId, 'charge', s.voiceKey);
+      }
+      this.worldSimulator?.triggerCameraShake(style === 'black_flash' ? 0.9 : 1.2, 0.85);
+      this.spawnSigilRing(s.origin.clone().add(new THREE.Vector3(0, 0.25, 0)), s.accentColor, isKame ? 10 : 14, 520);
+    }
+
+    // 0b. Stage 1 Callout Voice locked to each hero's unique timing
+    if (!s.calloutFired && s.elapsed >= cues.calloutAt) {
+      s.calloutFired = true;
+      soundEngine.playUltimateCalloutVoice(s.operatorId, s.voiceKey);
+    }
+
+    // 1. Saitama-only Seismic Foot Stomp Crater
+    if (cues.stompAt !== null && !s.stompFired && s.elapsed >= cues.stompAt) {
+      s.stompFired = true;
+      soundEngine.playShockwaveImpact(6.0);
+      soundEngine.playGroundRumble(1.4, 1.25);
+      this.worldSimulator?.triggerCinematicCraterStomp(s.origin, 14.5, 1.65, s.accentColor);
+      this.spawnSigilRing(s.origin.clone().add(new THREE.Vector3(0, 0.3, 0)), s.accentColor, 18, 620);
+      this.cinemaMistManager?.spawnImpactBurst(
+        s.origin.clone().add(new THREE.Vector3(0, 0.6, 0)),
+        s.accentColor,
+        s.palette.mistColor,
+        2.8,
+        true,
+        { useMist: true, useLightning: true, useShards: true, secondaryColor: s.secondaryColor }
+      );
+      if (s.chargePillar) {
+        (s.chargePillar.material as THREE.MeshBasicMaterial).opacity = 0.45;
+      }
+    }
+
+    // 2. Pre-Climax Vacuum Compression + deep music duck
+    if (!s.vacuumFired && s.elapsed >= cues.vacuumAt) {
+      s.vacuumFired = true;
+      soundEngine.playUltimatePhaseSfx(s.operatorId, 'vacuum', s.voiceKey);
+      soundEngine.duckMusic(0.08, 2.8, 0.03, 0.5);
+    }
+
+    // 2b. Zenitsu Katana Thumb Click (Right thumb flicks tsuba guard up — click!)
+    if (style === 'zenitsu_flaming_thunder' && !s.zenitsuClickFired && s.elapsed >= 2.72) {
+      s.zenitsuClickFired = true;
+      soundEngine.playKatanaThumbClick();
+      this.worldSimulator?.triggerCameraShake(0.85, 0.2);
+    }
+
+    // 2c. Tanjiro Water -> Hinokami Kagura Sun Ignition Steam Flash!
+    if (style === 'tanjiro_sun_halo_dragon' && !s.tanjiroIgniteFired && s.elapsed >= 1.75) {
+      s.tanjiroIgniteFired = true;
+      soundEngine.playTanjiroSunIgnition();
+      this.worldSimulator?.triggerCameraShake(1.65, 0.48);
+      this.cinemaMistManager?.spawnImpactBurst(
+        s.origin.clone().add(new THREE.Vector3(0, 1.4, 0)),
+        '#fbbf24',
+        '#fff7ed',
+        2.6,
+        true,
+        { useMist: true, useLightning: false, useShards: true, secondaryColor: '#ef4444' }
+      );
+    }
+
+    // 2d. Rimuru Ciel Sacred Geometry Lock-On & Beelzebuth Vortex Ignition
+    if (style === 'rimuru_void_azathoth' && !s.rimuruCielFired && s.elapsed >= 1.75) {
+      s.rimuruCielFired = true;
+      soundEngine.playRimuruCielAnalysis();
+      this.worldSimulator?.triggerCameraShake(0.95, 0.35);
+      this.spawnSigilRing(s.origin.clone().add(new THREE.Vector3(0, 0.28, 0)), '#fde047', 16, 620);
+    }
+    if (style === 'rimuru_void_azathoth' && !s.rimuruVortexFired && s.elapsed >= 3.05) {
+      s.rimuruVortexFired = true;
+      soundEngine.playRimuruBeelzebuthVortex();
+      this.worldSimulator?.triggerCameraShake(1.45, 0.72);
+    }
+
+    // 2e. Sung Jin-Woo ARISE Rumble (7 Shadow Soldiers emerge)
+    if (style === 'jinwoo_shadow_monarch' && !s.jinwooAriseFired && s.elapsed >= 1.75) {
+      s.jinwooAriseFired = true;
+      soundEngine.playJinwooAriseRumble();
+      this.worldSimulator?.triggerCameraShake(1.75, 0.65);
+      this.spawnSigilRing(s.origin.clone().add(new THREE.Vector3(0, 0.24, 0)), '#9333ea', 16, 620);
+    }
+
+    // 2f. Gojo Unlimited Void Domain Chime
+    if (style === 'hollow_purple' && !s.gojoDomainFired && s.elapsed >= 0.35) {
+      s.gojoDomainFired = true;
+      soundEngine.playGojoDomainExpand();
+      this.worldSimulator?.triggerCameraShake(1.1, 0.4);
+    }
+
+    // 2g. Naruto Base Shadow Clone Poof & Rasenshuriken Spin
+    if (style === 'naruto_shadow_clone' && !s.narutoPoofFired && s.elapsed >= 0.7) {
+      s.narutoPoofFired = true;
+      soundEngine.playNarutoSmokePoof();
+      this.worldSimulator?.triggerCameraShake(1.1, 0.35);
+    }
+    if (style === 'naruto_shadow_clone' && !s.narutoRasenshurikenFired && s.elapsed >= 3.25) {
+      s.narutoRasenshurikenFired = true;
+      soundEngine.playNarutoRasenshurikenSpin();
+    }
+
+    // 2h. Naruto Kurama Awakening Roar
+    if (style === 'naruto_kurama_bijuu' && !s.narutoKuramaRoarFired && s.elapsed >= 0.75) {
+      s.narutoKuramaRoarFired = true;
+      soundEngine.playKuramaRoar();
+      this.worldSimulator?.triggerCameraShake(1.85, 0.75);
+    }
+
+    // 2i. Luffy Gear 4 Haki Coil & Gear 5 Drums of Liberation
+    if (style === 'luffy_gear_evolution' && !s.luffyGear4Fired && s.elapsed >= 1.55) {
+      s.luffyGear4Fired = true;
+      soundEngine.playLuffyHakiCoil();
+      this.worldSimulator?.triggerCameraShake(1.3, 0.45);
+    }
+    if (style === 'luffy_gear_evolution' && !s.luffyDrumsFired && s.elapsed >= 3.35) {
+      s.luffyDrumsFired = true;
+      soundEngine.playLuffyDrumsOfLiberation();
+      this.worldSimulator?.triggerCameraShake(1.9, 0.85);
+      this.spawnSigilRing(s.origin.clone().add(new THREE.Vector3(0, 0.22, 0)), '#f8fafc', 18, 650);
+    }
+
+    // 2j. Batch 8 & Yuji Shrine Phase SFX
+    if (style === 'black_flash' && !s.yujiShrineFired && s.elapsed >= 2.2) {
+      s.yujiShrineFired = true;
+      soundEngine.playGroundRumble(1.1, 0.85);
+      this.worldSimulator?.triggerCameraShake(1.3, 0.55);
+    }
+    if (style === 'garou_cosmic_fear' && !s.garouCosmicFired && s.elapsed >= 1.7) {
+      s.garouCosmicFired = true;
+      soundEngine.playGarouWaterFlow();
+      this.worldSimulator?.triggerCameraShake(1.4, 0.55);
+    }
+    if (style === 'sasuke_indras_arrow' && !s.sasukeSusanooFired && s.elapsed >= 1.55) {
+      s.sasukeSusanooFired = true;
+      soundEngine.playSasukeRinneganChime();
+      this.worldSimulator?.triggerCameraShake(1.6, 0.65);
+    }
+    if (style === 'sasuke_indras_arrow' && !s.sasukeKirinFired && s.elapsed >= 3.25) {
+      s.sasukeKirinFired = true;
+      soundEngine.playShazamThunder();
+    }
+    if (style === 'anos_venuzdonoa_egil' && !s.anosEyesFired && s.elapsed >= 1.3) {
+      s.anosEyesFired = true;
+      soundEngine.playAnosDemonCircle();
+      this.worldSimulator?.triggerCameraShake(1.35, 0.55);
+    }
+    if (style === 'anos_venuzdonoa_egil' && !s.anosSlashFired && s.elapsed >= 2.4) {
+      s.anosSlashFired = true;
+      soundEngine.playShockwaveImpact(4.4);
+    }
+    if (style === 'itachi_tsukuyomi' && !s.itachiCrowFired && s.elapsed >= 0.45) {
+      s.itachiCrowFired = true;
+      soundEngine.playItachiCrows();
+      this.worldSimulator?.triggerCameraShake(1.15, 0.45);
+    }
+    if (style === 'itachi_tsukuyomi' && !s.itachiAmaterasuFired && s.elapsed >= 3.1) {
+      s.itachiAmaterasuFired = true;
+      soundEngine.playHeroSignature('flame', true);
+      this.worldSimulator?.triggerCameraShake(1.5, 0.55);
+    }
+
+    // 3. Stage 2 Climax Scream + Bespoke Release Effects
+    if (!s.punchFired && s.elapsed >= cues.releaseAt) {
+      s.punchFired = true;
+      s.voiceFired = true;
+      soundEngine.playUltimateScreamVoice(s.operatorId, s.voiceKey);
+      soundEngine.playUltimatePhaseSfx(s.operatorId, 'release', s.voiceKey);
+      this.triggerFlowingAura(this.activeSkinOverrideId || this.operator.selectedSkinId, s.accentColor, 4.2);
+      this.worldSimulator?.triggerCameraShake(isKame ? 3.5 : style === 'black_flash' ? 3.4 : 3.0, isKame ? 1.35 : 1.05);
+
+      if (isKame) {
+        const craterPos = s.origin.clone().addScaledVector(horizFwd, 4.2);
+        this.worldSimulator?.onHeavyPunchThrown(craterPos, beamDir.clone().multiplyScalar(135), 4.8);
+        this.worldSimulator?.triggerCinematicCraterStomp(craterPos, 13.5, 1.55, '#38bdf8');
+        this.triggerHeroOmniClip(this.findOmniClipTargetCenter(beamDir, 26), {
+          strikeCount: 12,
+          radius: 6.4,
+          isSerious: true,
+          customWaveColor: '#38bdf8',
+        });
+        const dmg = this.quadDamageTimer > 0 ? 520 : 260;
+        this.bots.filter(b => b.isAlive).forEach(bot => {
+          const toBot = bot.pos.clone().sub(s.origin);
+          if (toBot.length() < 38 && beamDir.angleTo(toBot) < 0.48) {
+            const applied = this.damageBot(bot, dmg, true, 'ultimate');
+            this.callbacks.onHitmarker(true, applied);
+            this.totalDamage += applied;
+            this.shotsHit += 1;
+          }
+        });
+      } else if (style === 'saiyan_awakening') {
+        this.cinemaMistManager?.spawnImpactBurst(
+          s.origin.clone().add(new THREE.Vector3(0, 1.4, 0)),
+          '#facc15',
+          '#fde047',
+          3.1,
+          true,
+          { useMist: true, useLightning: true, useShards: true, secondaryColor: '#38bdf8' }
+        );
+      } else if (style === 'hollow_purple') {
+        const pathMid = s.origin.clone().addScaledVector(horizFwd, 12).add(new THREE.Vector3(0, 1.8, 0));
+        this.cinemaMistManager?.spawnImpactBurst(
+          pathMid,
+          '#a855f7',
+          '#c084fc',
+          3.0,
+          true,
+          { useMist: true, useLightning: true, useShards: true, secondaryColor: '#38bdf8' }
+        );
+      } else if (style === 'black_flash') {
+        const hitPos = s.origin.clone().addScaledVector(horizFwd, 2.4).add(new THREE.Vector3(0, 1.35, 0));
+        this.cinemaMistManager?.spawnImpactBurst(
+          hitPos,
+          '#dc2626',
+          '#09090b',
+          3.2,
+          true,
+          { useMist: true, useLightning: true, useShards: true, secondaryColor: '#09090b' }
+        );
+        this.worldSimulator?.onHeavyPunchThrown(hitPos, horizFwd.clone().multiplyScalar(145), 4.6);
+      } else if (style === 'omega_sovereign') {
+        this.cinemaMistManager?.spawnImpactBurst(
+          s.origin.clone().add(new THREE.Vector3(0, 2.4, 0)),
+          '#c084fc',
+          '#fbbf24',
+          3.3,
+          true,
+          { useMist: true, useLightning: true, useShards: true, secondaryColor: '#38bdf8' }
+        );
+      } else if (style === 'solar_flare') {
+        // Aerial Solar Flare high in the sky — NO ground crater stomp!
+        this.cinemaMistManager?.spawnImpactBurst(
+          s.origin.clone().add(new THREE.Vector3(0, 11.8, 0)),
+          '#fef08a',
+          '#fb923c',
+          3.8,
+          true,
+          { useMist: true, useLightning: true, useShards: true, secondaryColor: '#ef4444' }
+        );
+      } else if (style === 'infinite_mass_punch') {
+        // Speed Force Tornado climax — wind & lightning vortex burst, NO ground kick/stomp!
+        this.cinemaMistManager?.spawnImpactBurst(
+          s.origin.clone().addScaledVector(horizFwd, 8.0).add(new THREE.Vector3(0, 3.2, 0)),
+          '#38bdf8',
+          '#facc15',
+          3.4,
+          true,
+          { useMist: true, useLightning: true, useShards: true, secondaryColor: '#facc15' }
+        );
+      } else if (style === 'bifrost_god_blast') {
+        this.worldSimulator?.triggerCinematicCraterStomp(s.origin, 20.0, 1.9, '#38bdf8');
+        soundEngine.playShazamThunder();
+      } else if (style === 'proton_cannon') {
+        const cannonTip = s.origin.clone().addScaledVector(horizFwd, 4.0).add(new THREE.Vector3(0, 1.4, 0));
+        this.cinemaMistManager?.spawnImpactBurst(
+          cannonTip,
+          '#38bdf8',
+          '#fde047',
+          2.8,
+          true,
+          { useMist: true, useLightning: true, useShards: true, secondaryColor: '#ffffff' }
+        );
+      } else if (style === 'mirror_dimension') {
+        const cagePos = s.origin.clone().addScaledVector(horizFwd, 6.5).add(new THREE.Vector3(0, 2.2, 0));
+        this.cinemaMistManager?.spawnImpactBurst(
+          cagePos,
+          '#22c55e',
+          '#f59e0b',
+          3.1,
+          true,
+          { useMist: true, useLightning: false, useShards: true, secondaryColor: '#38bdf8' }
+        );
+      } else if (style === 'lantern_construct_assault') {
+        // Aerial deep-space emerald cage implosion — NO ground stomp, NO hammer punch!
+        this.cinemaMistManager?.spawnImpactBurst(
+          s.origin.clone().addScaledVector(horizFwd, 8.0).add(new THREE.Vector3(0, 5.5, 0)),
+          '#22c55e',
+          '#bbf7d0',
+          3.4,
+          true,
+          { useMist: true, useLightning: false, useShards: true, secondaryColor: '#4ade80' }
+        );
+      } else if (style === 'shazam_living_lightning') {
+        this.worldSimulator?.triggerCinematicCraterStomp(s.origin, 19.0, 1.8, '#facc15');
+        soundEngine.playShazamThunder();
+      } else if (style === 'batwing_orbital_strike') {
+        // Bat Swarm & Batmobile chase begins — dramatic shadow pulse, NO ground stomp!
+        soundEngine.playShockwaveImpact(2.6);
+      } else if (style === 'amazonian_shockwave') {
+        this.worldSimulator?.triggerCinematicCraterStomp(s.origin, 22.0, 1.65, '#f59e0b');
+        this.cinemaMistManager?.spawnImpactBurst(
+          s.origin.clone().add(new THREE.Vector3(0, 1.4, 0)),
+          '#fde047',
+          '#ffffff',
+          3.2,
+          true,
+          { useMist: true, useLightning: true, useShards: true, secondaryColor: '#38bdf8' }
+        );
+      } else if (style === 'atlantean_tsunami') {
+        const wavePos = s.origin.clone().addScaledVector(horizFwd, 8.0).add(new THREE.Vector3(0, 2.2, 0));
+        this.cinemaMistManager?.spawnImpactBurst(
+          wavePos,
+          '#06b6d4',
+          '#e0f2fe',
+          3.2,
+          true,
+          { useMist: true, useLightning: false, useShards: true, secondaryColor: '#38bdf8' }
+        );
+      } else if (style === 'maximum_spider_web') {
+        this.cinemaMistManager?.spawnImpactBurst(
+          s.origin.clone().add(new THREE.Vector3(0, 1.1, 0)),
+          '#38bdf8',
+          '#f8fafc',
+          2.9,
+          true,
+          { useMist: true, useLightning: true, useShards: true, secondaryColor: '#ef4444' }
+        );
+      } else if (style === 'chaos_reality_erasure') {
+        this.cinemaMistManager?.spawnImpactBurst(
+          s.origin.clone().add(new THREE.Vector3(0, 2.0, 0)),
+          '#fb7185',
+          '#ffe4e6',
+          3.3,
+          true,
+          { useMist: true, useLightning: false, useShards: true, secondaryColor: '#e11d48' }
+        );
+        soundEngine.playUltimateExplosion(1.1, 'void');
+      } else if (style === 'aether_five_elements') {
+        this.cinemaMistManager?.spawnImpactBurst(
+          s.origin.clone().add(new THREE.Vector3(0, 2.6, 0)),
+          '#a855f7',
+          '#fde047',
+          3.3,
+          true,
+          { useMist: true, useLightning: true, useShards: true, secondaryColor: '#38bdf8' }
+        );
+        soundEngine.playArcaneNova();
+      } else if (style === 'truth_omniscient_verdict') {
+        this.cinemaMistManager?.spawnImpactBurst(
+          s.origin.clone().add(new THREE.Vector3(0, 2.2, 0)),
+          '#fde047',
+          '#38bdf8',
+          3.2,
+          true,
+          { useMist: true, useLightning: true, useShards: true, secondaryColor: '#ffffff' }
+        );
+        soundEngine.playTruthChime();
+      } else if (style === 'heiliea_seraphic_starfall') {
+        this.cinemaMistManager?.spawnImpactBurst(
+          s.origin.clone().add(new THREE.Vector3(0, 2.4, 0)),
+          '#f472b6',
+          '#fde047',
+          3.1,
+          true,
+          { useMist: true, useLightning: false, useShards: true, secondaryColor: '#fbcfe8' }
+        );
+        soundEngine.playHeilieaChord();
+      } else if (style === 'the_baby_cosmic_tantrum') {
+        this.worldSimulator?.triggerCinematicCraterStomp(s.origin, 22.0, 1.8, '#38bdf8');
+        soundEngine.playBabyTantrum(true);
+      } else if (style === 'dre_omega_mixtape') {
+        this.worldSimulator?.triggerCinematicCraterStomp(s.origin, 22.0, 1.85, '#f97316');
+        soundEngine.playDreBass(true);
+      } else if (style === 'spectre_neon_overdrive') {
+        this.cinemaMistManager?.spawnImpactBurst(
+          s.origin.clone().add(new THREE.Vector3(0, 1.5, 0)),
+          '#ec4899',
+          '#06b6d4',
+          2.9,
+          true,
+          { useMist: true, useLightning: true, useShards: true, secondaryColor: '#22d3ee' }
+        );
+      } else if (style === 'vanguard_arctic_blizzard') {
+        this.cinemaMistManager?.spawnImpactBurst(
+          s.origin.clone().add(new THREE.Vector3(0, 1.8, 0)),
+          '#0ea5e9',
+          '#e0f2fe',
+          3.0,
+          true,
+          { useMist: true, useLightning: false, useShards: true, secondaryColor: '#38bdf8' }
+        );
+      } else if (style === 'reaper_orbital_extermination') {
+        const targetPos = s.origin.clone().addScaledVector(horizFwd, 10.5).add(new THREE.Vector3(0, 1.5, 0));
+        this.cinemaMistManager?.spawnImpactBurst(
+          targetPos,
+          '#ef4444',
+          '#f97316',
+          3.1,
+          true,
+          { useMist: true, useLightning: true, useShards: true, secondaryColor: '#fde047' }
+        );
+      } else if (style === 'king_hellfire_cannon') {
+        const beamTip = s.origin.clone().addScaledVector(horizFwd, 8.5).add(new THREE.Vector3(0, 1.5, 0));
+        this.cinemaMistManager?.spawnImpactBurst(
+          beamTip,
+          '#fbbf24',
+          '#ef4444',
+          3.4,
+          true,
+          { useMist: true, useLightning: true, useShards: true, secondaryColor: '#fef08a' }
+        );
+      } else if (style === 'zenitsu_flaming_thunder') {
+        const dragonCenter =
+          s.targets.length > 0
+            ? s.targets.reduce((acc, tg) => acc.add(tg.startPos), new THREE.Vector3()).divideScalar(s.targets.length)
+            : s.origin.clone().addScaledVector(horizFwd, 9.5);
+        this.cinemaMistManager?.spawnImpactBurst(
+          dragonCenter.clone().add(new THREE.Vector3(0, 1.8, 0)),
+          '#facc15',
+          '#38bdf8',
+          3.5,
+          true,
+          { useMist: true, useLightning: true, useShards: true, secondaryColor: '#fef08a' }
+        );
+        soundEngine.playGodspeedSonicBoom();
+        soundEngine.playZenitsuThunder(true);
+      } else if (style === 'tanjiro_sun_halo_dragon') {
+        const sunCenter =
+          s.targets.length > 0
+            ? s.targets.reduce((acc, tg) => acc.add(tg.startPos), new THREE.Vector3()).divideScalar(s.targets.length)
+            : s.origin.clone().addScaledVector(horizFwd, 9.5);
+        this.cinemaMistManager?.spawnImpactBurst(
+          sunCenter.clone().add(new THREE.Vector3(0, 1.6, 0)),
+          '#ef4444',
+          '#fbbf24',
+          3.4,
+          true,
+          { useMist: true, useLightning: false, useShards: true, secondaryColor: '#fef08a' }
+        );
+        soundEngine.playTanjiroSolarSlash(0);
+      } else if (style === 'muzan_black_blood') {
+        this.worldSimulator?.triggerCinematicCraterStomp(s.origin, 19.0, 1.75, '#dc2626');
+        this.cinemaMistManager?.spawnImpactBurst(
+          s.origin.clone().add(new THREE.Vector3(0, 1.4, 0)),
+          '#e11d48',
+          '#3b0764',
+          3.4,
+          true,
+          { useMist: true, useLightning: false, useShards: true, secondaryColor: '#fda4af' }
+        );
+        soundEngine.playMuzanBlackBloodShockwave();
+      } else if (style === 'rimuru_void_azathoth') {
+        const voidCenter =
+          s.targets.length > 0
+            ? s.targets.reduce((acc, tg) => acc.add(tg.startPos), new THREE.Vector3()).divideScalar(s.targets.length)
+            : s.origin.clone().addScaledVector(horizFwd, 8.5);
+        this.worldSimulator?.triggerCinematicCraterStomp(voidCenter, 18.0, 1.65, '#38bdf8');
+        this.cinemaMistManager?.spawnImpactBurst(
+          voidCenter.clone().add(new THREE.Vector3(0, 2.0, 0)),
+          '#38bdf8',
+          '#e0e7ff',
+          3.8,
+          true,
+          { useMist: true, useLightning: true, useShards: true, secondaryColor: '#a855f7' }
+        );
+        soundEngine.playRimuruAzathothCollapse();
+      } else if (style === 'jinwoo_shadow_monarch') {
+        const domainCenter =
+          s.targets.length > 0
+            ? s.targets.reduce((acc, tg) => acc.add(tg.startPos), new THREE.Vector3()).divideScalar(s.targets.length)
+            : s.origin.clone().addScaledVector(horizFwd, 8.8);
+        this.worldSimulator?.triggerCinematicCraterStomp(domainCenter, 17.5, 1.7, '#9333ea');
+        this.cinemaMistManager?.spawnImpactBurst(
+          domainCenter.clone().add(new THREE.Vector3(0, 1.8, 0)),
+          '#9333ea',
+          '#090316',
+          3.7,
+          true,
+          { useMist: true, useLightning: true, useShards: true, secondaryColor: '#38bdf8' }
+        );
+        soundEngine.playJinwooDomainDetonation();
+      } else {
+        // Saitama Serious Punch forward compression shockwave
+        const wavePos = s.origin.clone().addScaledVector(horizFwd, 10);
+        this.worldSimulator?.onHeavyPunchThrown(wavePos, horizFwd.clone().multiplyScalar(160), 5.6);
+        this.triggerHeroOmniClip(wavePos, {
+          strikeCount: 14,
+          radius: 8.2,
+          isSerious: true,
+          useFists: true,
+        });
+      }
+    }
+
+    // 4. Heavy Sub-Bass Earthquake Explosion & Target Wipe (bespoke per hero!)
+    if (!s.explosionFired && s.elapsed >= cues.explosionAt) {
+      s.explosionFired = true;
+      if (style === 'zenitsu_flaming_thunder') {
+        soundEngine.playKatanaResheath();
+        soundEngine.playUltimateExplosion(1.2, 'thunder');
+      } else {
+        soundEngine.playUltimatePhaseSfx(s.operatorId, 'explosion', s.voiceKey);
+      }
+      this.worldSimulator?.triggerCameraShake(3.5, 1.05);
+      const isGroundSlamHero =
+        isSeriousPunch ||
+        style === 'dre_omega_mixtape' ||
+        style === 'shazam_living_lightning' ||
+        style === 'bifrost_god_blast' ||
+        style === 'amazonian_shockwave' ||
+        style === 'the_baby_cosmic_tantrum' ||
+        style === 'muzan_black_blood';
+      const targetAvg =
+        s.targets.length > 0
+          ? s.targets.reduce((acc, tg) => acc.add(tg.startPos), new THREE.Vector3()).divideScalar(s.targets.length)
+          : s.origin.clone().addScaledVector(horizFwd, 9.5);
+      const blastCenter =
+        isKame || style === 'hollow_purple' || style === 'proton_cannon'
+          ? s.origin.clone().addScaledVector(horizFwd, 18)
+          : style === 'batwing_orbital_strike' || style === 'atlantean_tsunami' || style === 'reaper_orbital_extermination'
+          ? s.origin.clone().addScaledVector(horizFwd, 11.5)
+          : style === 'king_hellfire_cannon' || style === 'zenitsu_flaming_thunder' || style === 'tanjiro_sun_halo_dragon' || style === 'muzan_black_blood' || style === 'rimuru_void_azathoth' || style === 'jinwoo_shadow_monarch' || style === 'naruto_shadow_clone' || style === 'naruto_kurama_bijuu' || style === 'luffy_gear_evolution' || style === 'garou_cosmic_fear' || style === 'sasuke_indras_arrow' || style === 'anos_venuzdonoa_egil' || style === 'itachi_tsukuyomi'
+          ? targetAvg
+          : style === 'solar_flare'
+          ? s.origin.clone().add(new THREE.Vector3(0, 11.2, 0))
+          : style === 'lantern_construct_assault'
+          ? s.origin.clone().addScaledVector(horizFwd, 8.0).add(new THREE.Vector3(0, 5.5, 0))
+          : style === 'mirror_dimension'
+          ? s.origin.clone().addScaledVector(horizFwd, 6.5)
+          : isSeriousPunch
+          ? s.finisherEnd.clone()
+          : s.origin.clone();
+      if (isGroundSlamHero) {
+        this.worldSimulator?.triggerCinematicCraterStomp(blastCenter, 16.0, 1.75, s.accentColor);
+      }
+      this.cinemaMistManager?.spawnImpactBurst(
+        blastCenter,
+        s.accentColor,
+        s.palette.mistColor,
+        3.15,
+        true,
+        { useMist: true, useLightning: true, useShards: true, secondaryColor: s.secondaryColor }
+      );
+      if (!isSeriousPunch && !isKame) {
+        for (const tg of s.targets) {
+          if (!tg.destroyed) {
+            const bot = this.bots.find(b => b.id === tg.botId);
+            if (bot && bot.isAlive) {
+              const applied = this.damageBot(bot, 9999, true, 'ultimate');
+              this.totalDamage += applied;
+              this.shotsHit += 1;
+            }
+            tg.destroyed = true;
+          }
+        }
+      }
+    }
+
+    // 4b. Zenitsu Overdrive Aftermath Braking & Scalding Steam Hiss
+    if (style === 'zenitsu_flaming_thunder' && !s.zenitsuSteamFired && s.elapsed >= 4.80) {
+      s.zenitsuSteamFired = true;
+      soundEngine.playSteamHiss();
+      this.worldSimulator?.triggerCameraShake(1.5, 0.45);
+    }
+
+    // 4c. Tanjiro Dawn Resolution Warmth Chime (+35 HP)
+    if (style === 'tanjiro_sun_halo_dragon' && !s.tanjiroDawnFired && s.elapsed >= 5.20) {
+      s.tanjiroDawnFired = true;
+      soundEngine.playTanjiroDawnResolve();
+    }
+
+    // 4d. Muzan Cellular Regeneration Pulse (+45 HP)
+    if (style === 'muzan_black_blood' && !s.muzanRegenSfxFired && s.elapsed >= 5.15) {
+      s.muzanRegenSfxFired = true;
+      soundEngine.playMuzanRegenPulse();
+    }
+
+    // 4e. Rimuru Companion Slime Pop & Mana Restore (+40 HP)
+    if (style === 'rimuru_void_azathoth' && !s.rimuruSlimeFired && s.elapsed >= 5.85) {
+      s.rimuruSlimeFired = true;
+      soundEngine.playRimuruSlimeRestore();
+    }
+
+    // 5. Optional World Regeneration Wave
+    if (cues.regenAt !== null && !s.regenFired && s.elapsed >= cues.regenAt) {
+      s.regenFired = true;
+      this.worldSimulator?.triggerCinematicWorldRegen(s.origin, s.regenColor);
+    }
+
+    // Update bespoke 3D prop rigs (Batch 1 & Batch 2)
+    if (s.batch1PropRig) {
+      updateBatch1PropRig(
+        s.batch1PropRig,
+        s.elapsed,
+        s.duration,
+        s.origin,
+        horizFwd,
+        rightVec,
+        frame.heroPosOffsetY
+      );
+    }
+    const targetWorldPts = s.targets.map(tg => tg.startPos);
+    if (s.batch2PropRig) {
+      updateBatch2PropRig(
+        s.batch2PropRig,
+        s.elapsed,
+        s.duration,
+        s.origin,
+        horizFwd,
+        rightVec,
+        frame.heroPosOffsetY,
+        targetWorldPts
+      );
+    }
+    if (s.batch3PropRig) {
+      updateBatch3PropRig(
+        s.batch3PropRig,
+        s.elapsed,
+        s.duration,
+        s.origin,
+        horizFwd,
+        rightVec,
+        frame.heroPosOffsetY,
+        targetWorldPts
+      );
+    }
+    if (s.batch4PropRig) {
+      updateBatch4PropRig(
+        s.batch4PropRig,
+        s.elapsed,
+        s.duration,
+        s.origin,
+        horizFwd,
+        rightVec,
+        frame.heroPosOffsetY
+      );
+    }
+    if (s.batch5PropRig) {
+      updateBatch5PropRig(
+        s.batch5PropRig,
+        s.elapsed,
+        s.duration,
+        s.origin,
+        horizFwd,
+        rightVec,
+        frame.heroPosOffsetY
+      );
+    }
+    if (s.batch6PropRig) {
+      updateBatch6PropRig(
+        s.batch6PropRig,
+        s.elapsed,
+        s.duration,
+        s.origin,
+        horizFwd,
+        rightVec,
+        frame.heroPosOffsetY,
+        targetWorldPts,
+        frame.heroPosOffsetX ?? 0,
+        frame.heroPosOffsetZ ?? 0
+      );
+    }
+    if (s.batch7PropRig) {
+      updateBatch7PropRig(
+        s.batch7PropRig,
+        s.elapsed,
+        s.duration,
+        s.origin,
+        horizFwd,
+        rightVec,
+        frame.heroPosOffsetY,
+        targetWorldPts,
+        frame.heroPosOffsetX ?? 0,
+        frame.heroPosOffsetZ ?? 0
+      );
+    }
+    if (s.batch8PropRig) {
+      updateBatch8PropRig(
+        s.batch8PropRig,
+        s.elapsed,
+        s.duration,
+        s.origin,
+        horizFwd,
+        rightVec,
+        frame.heroPosOffsetY,
+        targetWorldPts,
+        frame.heroPosOffsetX ?? 0,
+        frame.heroPosOffsetZ ?? 0
+      );
+    }
+
+    // Dynamic world PointLight illumination synchronized with each hero's VFX climax
+    if (this.ultimateActionLight) {
+      const e = s.elapsed;
+      const ul = this.ultimateActionLight;
+      if (style === 'solar_flare') {
+        const flaring = e >= 4.6;
+        ul.color.set(flaring ? '#fde047' : '#ef4444');
+        const idx = targetWorldPts.length > 0
+          ? Math.min(targetWorldPts.length - 1, Math.floor(Math.max(0, e - 0.95) / (3.3 / targetWorldPts.length)))
+          : 0;
+        const focus = !flaring && targetWorldPts[idx] ? targetWorldPts[idx] : s.origin;
+        ul.position.set(focus.x, flaring ? s.origin.y + frame.heroPosOffsetY + 1.0 : focus.y + 2.2, focus.z);
+        ul.intensity = e >= 0.95 && e < 4.25
+          ? 24 + Math.sin(e * 48) * 8
+          : flaring
+          ? Math.max(0, 62 * (1 - (e - 4.6) / 1.9))
+          : 6;
+      } else if (style === 'infinite_mass_punch') {
+        ul.color.set(Math.sin(e * 36) > 0 ? '#facc15' : '#38bdf8');
+        ul.position.set(
+          s.origin.x + horizFwd.x * 6.5,
+          s.origin.y + 3.8,
+          s.origin.z + horizFwd.z * 6.5
+        );
+        const fade = e >= 4.55 ? Math.max(0, 1 - (e - 4.55) / 1.0) : Math.min(1, e / 1.0);
+        ul.intensity = (22 + Math.abs(Math.sin(e * 32)) * 18) * fade;
+      } else if (style === 'lantern_construct_assault') {
+        const imploding = e >= 4.55;
+        ul.color.set(imploding ? '#bbf7d0' : '#22c55e');
+        ul.position.set(
+          s.origin.x + horizFwd.x * 7.5,
+          s.origin.y + (imploding ? 5.5 : 7.5),
+          s.origin.z + horizFwd.z * 7.5
+        );
+        ul.intensity = imploding
+          ? Math.max(0, 56 * (1 - (e - 4.55) / 1.6))
+          : 22 * Math.min(1, Math.max(0, (e - 0.5) / 1.0));
+      } else if (style === 'batwing_orbital_strike') {
+        const carOn = e >= 2.4 && e <= 6.2;
+        if (carOn && s.batch3PropRig?.batmobile) {
+          ul.color.set('#fef3c7');
+          ul.position.set(
+            s.origin.x + s.batch3PropRig.batmobile.position.x,
+            s.origin.y + 2.1,
+            s.origin.z + s.batch3PropRig.batmobile.position.z
+          );
+          ul.intensity = 28 + Math.sin(e * 44) * 6;
+        } else {
+          ul.intensity = 0;
+        }
+      } else if (style === 'shazam_living_lightning') {
+        const boltAt = 1.95;
+        const slamAt = 3.2;
+        if (e >= boltAt && e <= slamAt + 1.8) {
+          const strobe = Math.abs(Math.sin(e * 46));
+          ul.color.set(strobe > 0.55 ? '#ffffff' : strobe > 0.25 ? '#fde047' : '#38bdf8');
+          ul.position.set(s.origin.x, s.origin.y + (e >= slamAt ? 4.5 : 8.5), s.origin.z);
+          const fade = e > slamAt + 0.55 ? Math.max(0, 1 - (e - (slamAt + 0.55)) / 1.25) : 1;
+          ul.intensity = (e >= slamAt ? 58 : 34) * (0.65 + 0.35 * strobe) * fade;
+        } else {
+          ul.color.set('#facc15');
+          ul.position.set(s.origin.x, s.origin.y + 12.0, s.origin.z);
+          ul.intensity = e >= 0.4 ? 10 + Math.sin(e * 18) * 6 : 0;
+        }
+      } else if (style === 'bifrost_god_blast') {
+        const slamAt = 3.5;
+        const strobe = Math.abs(Math.sin(e * 42));
+        ul.color.set(strobe > 0.55 ? '#7dd3fc' : strobe > 0.25 ? '#fde047' : '#c084fc');
+        ul.position.set(s.origin.x, s.origin.y + (e >= slamAt ? 4.5 : 9.0), s.origin.z);
+        const fade = e > slamAt + 1.4 ? Math.max(0, 1 - (e - (slamAt + 1.4)) / 1.35) : 1;
+        ul.intensity = e >= 1.8 ? (e >= slamAt ? 54 : 32) * (0.7 + 0.3 * strobe) * fade : 8;
+      } else if (style === 'proton_cannon') {
+        const firing = e >= 2.35 && e <= 4.35;
+        ul.color.set(e >= 3.25 ? '#bae6fd' : '#38bdf8');
+        ul.position.set(s.origin.x + horizFwd.x * (firing ? 9.5 : 2.5), s.origin.y + 2.1 + frame.heroPosOffsetY, s.origin.z + horizFwd.z * (firing ? 9.5 : 2.5));
+        ul.intensity = firing ? 42 + Math.sin(e * 40) * 10 : e >= 3.25 ? Math.max(0, 48 * (1 - (e - 3.25) / 1.9)) : 10;
+      } else if (style === 'amazonian_shockwave') {
+        const clashAt = 2.85;
+        const strobe = Math.abs(Math.sin(e * 44));
+        ul.color.set(e >= clashAt ? (strobe > 0.5 ? '#fde047' : '#38bdf8') : '#fbbf24');
+        ul.position.set(s.origin.x, s.origin.y + 2.4 + frame.heroPosOffsetY, s.origin.z);
+        ul.intensity = e >= clashAt ? Math.max(0, 56 * (1 - (e - clashAt) / 2.1)) : 14;
+      } else if (style === 'atlantean_tsunami') {
+        const waveAt = 2.85;
+        const wp = THREE.MathUtils.clamp((e - waveAt) / 2.6, 0, 1);
+        const travel = e >= waveAt ? THREE.MathUtils.lerp(-2, 24, wp) : 1.5;
+        ul.color.set('#38bdf8');
+        ul.position.set(s.origin.x + horizFwd.x * travel, s.origin.y + 4.2, s.origin.z + horizFwd.z * travel);
+        ul.intensity = e >= waveAt ? 30 * (wp < 0.7 ? 1 : Math.max(0, (1 - wp) / 0.3)) : 12;
+      } else if (style === 'king_hellfire_cannon') {
+        const firing = e >= 2.9 && e <= 5.05;
+        ul.color.set(firing ? '#fde047' : '#ef4444');
+        ul.position.set(
+          s.origin.x + horizFwd.x * (firing ? 9.5 : 2.0),
+          s.origin.y + 2.2 + frame.heroPosOffsetY,
+          s.origin.z + horizFwd.z * (firing ? 9.5 : 2.0)
+        );
+        ul.intensity = firing
+          ? 52 + Math.sin(e * 40) * 12
+          : e > 5.05
+          ? Math.max(0, 48 * (1 - (e - 5.05) / 1.25))
+          : 12 + Math.abs(Math.sin(e * 9.5)) * 12;
+      } else if (style === 'zenitsu_flaming_thunder') {
+        const strobe = Math.abs(Math.sin(e * 42));
+        ul.color.set(strobe > 0.5 ? '#fde047' : '#38bdf8');
+        ul.position.set(
+          s.origin.x + (frame.heroPosOffsetX ?? 0),
+          s.origin.y + 2.4 + frame.heroPosOffsetY,
+          s.origin.z + (frame.heroPosOffsetZ ?? 0)
+        );
+        const lockBurst = e >= 5.8 && e <= 6.3 ? 62 * Math.max(0, 1 - (e - 5.8) / 0.5) : 0;
+        const flashBurst = e >= 2.84 && e <= 3.0 ? 74 : 0;
+        const fade = e > 6.2 ? Math.max(0, 1 - (e - 6.2) / 0.6) : 1;
+        const base = e >= 3.0 ? 54 : e >= 1.5 ? 34 : 12;
+        ul.intensity = (base * (0.65 + 0.35 * strobe) * fade) + flashBurst + lockBurst;
+      } else if (style === 'tanjiro_sun_halo_dragon') {
+        const sunOn = e >= 1.75;
+        const dawn = e >= 5.20;
+        ul.color.set(dawn ? '#fef08a' : sunOn ? (Math.sin(e * 22) > 0 ? '#f97316' : '#fde047') : '#38bdf8');
+        ul.position.set(
+          s.origin.x + (frame.heroPosOffsetX ?? 0),
+          s.origin.y + 2.6 + frame.heroPosOffsetY,
+          s.origin.z + (frame.heroPosOffsetZ ?? 0)
+        );
+        const fade = e > 5.4 ? Math.max(0, 1 - (e - 5.4) / 1.3) : 1;
+        ul.intensity = (dawn ? 38 : sunOn ? 52 : 24) * fade;
+      } else if (style === 'muzan_black_blood') {
+        const shockOn = e >= 3.55;
+        const regen = e >= 5.15;
+        const heartbeat = 0.72 + 0.28 * Math.abs(Math.sin(e * 6.5));
+        ul.color.set(shockOn ? '#e11d48' : regen ? '#be123c' : '#881337');
+        ul.position.set(s.origin.x, s.origin.y + 2.4 + frame.heroPosOffsetY, s.origin.z);
+        const fade = e > 5.4 ? Math.max(0, 1 - (e - 5.4) / 1.3) : 1;
+        ul.intensity = (shockOn ? 58 : 26) * heartbeat * fade;
+      } else if (style === 'rimuru_void_azathoth') {
+        const cielOn = e >= 1.75 && e < 3.05;
+        const vortexOn = e >= 3.05 && e < 4.55;
+        const collapseOn = e >= 4.55 && e < 5.85;
+        const restoreOn = e >= 5.85;
+        ul.color.set(
+          restoreOn
+            ? '#7dd3fc'
+            : collapseOn
+            ? Math.sin(e * 30) > 0
+              ? '#ffffff'
+              : '#c084fc'
+            : vortexOn
+            ? '#7c3aed'
+            : cielOn
+            ? '#fde047'
+            : '#38bdf8'
+        );
+        ul.position.set(s.origin.x, s.origin.y + 2.8 + frame.heroPosOffsetY, s.origin.z);
+        const fade = e > 6.1 ? Math.max(0, 1 - (e - 6.1) / 0.9) : 1;
+        ul.intensity = (collapseOn ? 68 : vortexOn ? 38 : cielOn ? 44 : 28) * fade;
+      } else if (style === 'jinwoo_shadow_monarch') {
+        const ariseOn = e >= 1.75 && e < 3.45;
+        const blitzOn = e >= 3.45 && e < 5.25;
+        const domainOn = e >= 5.25 && e < 6.25;
+        ul.color.set(
+          domainOn
+            ? Math.sin(e * 28) > 0
+              ? '#e0e7ff'
+              : '#9333ea'
+            : blitzOn
+            ? '#7c3aed'
+            : ariseOn
+            ? '#a855f7'
+            : '#38bdf8'
+        );
+        ul.position.set(s.origin.x, s.origin.y + 2.6 + frame.heroPosOffsetY, s.origin.z);
+        const fade = e > 6.25 ? Math.max(0, 1 - (e - 6.25) / 0.95) : 1;
+        ul.intensity = (domainOn ? 66 : blitzOn ? 48 : ariseOn ? 42 : 28) * fade;
+      } else if (style === 'naruto_shadow_clone') {
+        ul.color.set(e >= 4.9 ? '#e0f2fe' : e >= 3.8 ? '#38bdf8' : '#facc15');
+        ul.position.set(s.origin.x, s.origin.y + 2.4 + frame.heroPosOffsetY, s.origin.z);
+        ul.intensity = (e >= 4.9 ? 54 : 30) * (e > 5.8 ? Math.max(0, 1 - (e - 5.8) / 1.0) : 1);
+      } else if (style === 'naruto_kurama_bijuu') {
+        ul.color.set(e >= 5.35 ? '#fef08a' : '#f97316');
+        ul.position.set(s.origin.x, s.origin.y + 3.8 + frame.heroPosOffsetY, s.origin.z);
+        ul.intensity = (e >= 5.35 ? 68 : 42) * (e > 6.2 ? Math.max(0, 1 - (e - 6.2) / 1.0) : 1);
+      } else if (style === 'luffy_gear_evolution') {
+        ul.color.set(e >= 6.25 ? '#ffffff' : e >= 3.35 ? '#f8fafc' : e >= 1.55 ? '#ef4444' : '#fb7185');
+        ul.position.set(s.origin.x, s.origin.y + 2.8 + frame.heroPosOffsetY, s.origin.z);
+        ul.intensity = (e >= 6.25 ? 72 : e >= 3.35 ? 44 : 28) * (e > 7.0 ? Math.max(0, 1 - (e - 7.0) / 1.0) : 1);
+      } else if (style === 'black_flash') {
+        ul.color.set(e >= 3.35 ? '#ff1e42' : e >= 2.2 ? '#991b1b' : '#38bdf8');
+        ul.position.set(s.origin.x, s.origin.y + 2.4 + frame.heroPosOffsetY, s.origin.z);
+        ul.intensity = (e >= 3.35 ? 64 : 32) * (e > 5.1 ? Math.max(0, 1 - (e - 5.1) / 1.2) : 1);
+      } else if (style === 'garou_cosmic_fear') {
+        ul.color.set(e >= 4.6 ? '#f5d0fe' : e >= 1.7 ? '#818cf8' : '#38bdf8');
+        ul.position.set(s.origin.x, s.origin.y + 3.0 + frame.heroPosOffsetY, s.origin.z);
+        ul.intensity = (e >= 4.6 ? 70 : 38) * (e > 6.0 ? Math.max(0, 1 - (e - 6.0) / 1.2) : 1);
+      } else if (style === 'sasuke_indras_arrow') {
+        ul.color.set(e >= 5.25 ? '#bae6fd' : '#a855f7');
+        ul.position.set(s.origin.x, s.origin.y + 4.4 + frame.heroPosOffsetY, s.origin.z);
+        ul.intensity = (e >= 5.25 ? 68 : 42) * (e > 6.1 ? Math.max(0, 1 - (e - 6.1) / 1.1) : 1);
+      } else if (style === 'anos_venuzdonoa_egil') {
+        ul.color.set(e >= 5.2 ? '#fbbf24' : e >= 3.25 ? '#ef4444' : '#c084fc');
+        ul.position.set(s.origin.x, s.origin.y + 3.2 + frame.heroPosOffsetY, s.origin.z);
+        ul.intensity = (e >= 5.2 ? 72 : 40) * (e > 6.25 ? Math.max(0, 1 - (e - 6.25) / 1.15) : 1);
+      } else if (style === 'itachi_tsukuyomi') {
+        ul.color.set(e >= 4.8 ? '#fb923c' : '#dc2626');
+        ul.position.set(s.origin.x, s.origin.y + 3.2 + frame.heroPosOffsetY, s.origin.z);
+        ul.intensity = (e >= 4.8 ? 68 : 42) * (e > 6.1 ? Math.max(0, 1 - (e - 6.1) / 1.1) : 1);
+      } else {
+        ul.color.set(s.accentColor);
+        ul.position.set(s.origin.x, s.origin.y + 3.2 + frame.heroPosOffsetY, s.origin.z);
+        ul.intensity = 14 * Math.max(0, 1 - Math.max(0, e - (s.duration - 1.2)) / 1.2);
+      }
+    }
+
+    // Animate player hero mesh (stomp, cupped hands, twin-palm Kamehameha, hammer slam, punch!)
+    if (this.playerMesh) {
+      const dissolveIntoLight =
+        style === 'zenitsu_flaming_thunder' && s.elapsed >= 2.94 && s.elapsed < 4.80;
+      this.playerMesh.visible = !dissolveIntoLight;
+      this.playerMesh.position.set(
+        s.origin.x + (frame.heroPosOffsetX ?? 0),
+        s.origin.y + frame.heroPosOffsetY,
+        s.origin.z + (frame.heroPosOffsetZ ?? 0)
+      );
+      this.playerMesh.rotation.set(frame.heroPitch, s.baseYaw + Math.PI + frame.heroYawOffset, 0);
+      const lLeg = this.playerMesh.userData?.leftLegGroup as THREE.Object3D | undefined;
+      const rLeg = this.playerMesh.userData?.rightLegGroup as THREE.Object3D | undefined;
+      const lArm = this.playerMesh.userData?.leftArmGroup as THREE.Object3D | undefined;
+      const rArm = this.playerMesh.userData?.rightArmGroup as THREE.Object3D | undefined;
+      if (lLeg) lLeg.rotation.x = frame.leftLegRotX;
+      if (rLeg) rLeg.rotation.x = frame.rightLegRotX;
+      if (lArm) {
+        lArm.rotation.x = frame.leftArmRotX;
+        lArm.rotation.z = frame.leftArmRotZ;
+      }
+      if (rArm) {
+        rArm.rotation.x = frame.rightArmRotX;
+        rArm.rotation.z = frame.rightArmRotZ;
+      }
+    }
+
+    // Animate charge ring & pillar
+    if (s.auraRing) {
+      const endFade = isKame ? 3.12 : 7.8;
+      const pulse = 1.1 + Math.sin(s.elapsed * 14) * 0.25 + Math.min(3.5, s.elapsed * 0.85);
+      s.auraRing.scale.setScalar(s.elapsed < endFade ? pulse : Math.max(0.01, pulse * (1 - (s.elapsed - endFade) / 1.8)));
+      (s.auraRing.material as THREE.MeshBasicMaterial).opacity =
+        s.elapsed < endFade ? 0.82 : Math.max(0, 0.82 * (1 - (s.elapsed - endFade) / 1.8));
+    }
+    if (s.chargePillar) {
+      const pillarCutoff = isKame ? 1.55 : 5.85;
+      const showPillar = (isKame || isSeriousPunch) && s.elapsed < pillarCutoff;
+      s.chargePillar.visible = showPillar;
+      if (showPillar) {
+        const sc = 0.75 + Math.sin(s.elapsed * 18) * 0.14 + (s.stompFired ? 0.65 : 0);
+        s.chargePillar.scale.set(sc, 1, sc);
+        (s.chargePillar.material as THREE.MeshBasicMaterial).opacity =
+          s.stompFired ? Math.max(0, 0.36 - (s.elapsed - 1.9) * 0.09) : 0.22;
+      }
+    }
+
+    // Animate Ki / Energy Charge Orb & Kamehameha Volumetric Beam + Explosion!
+    const palmOrigin = isKame && s.elapsed < 1.48
+      ? s.origin.clone().addScaledVector(rightVec, 0.42).addScaledVector(horizFwd, -0.18).add(new THREE.Vector3(0, 0.96 + frame.heroPosOffsetY, 0))
+      : s.origin.clone().addScaledVector(beamDir, 0.92).add(new THREE.Vector3(0, 1.16 + frame.heroPosOffsetY, 0));
+
+    if (s.kameChargeOrb) {
+      if (frame.chargeOrbScale > 0.05) {
+        s.kameChargeOrb.visible = true;
+        s.kameChargeOrb.position.copy(palmOrigin);
+        s.kameChargeOrb.scale.setScalar(frame.chargeOrbScale);
+        if (Math.random() < 0.48) {
+          this.cinemaMistManager?.spawnLightningTrailSegment(
+            palmOrigin.clone(),
+            new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize(),
+            s.accentColor,
+            '#ffffff',
+            0.75,
+            true
+          );
+        }
+      } else {
+        s.kameChargeOrb.visible = false;
+      }
+    }
+
+    if (s.kameBeamGroup) {
+      if (frame.beamScaleLen > 0.01 && frame.beamOpacity > 0.02) {
+        s.kameBeamGroup.visible = true;
+        s.kameBeamGroup.position.copy(palmOrigin);
+        s.kameBeamGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), beamDir);
+        const radPulse = 1.0 + Math.sin(s.elapsed * 34) * 0.14;
+        s.kameBeamGroup.scale.set(radPulse, radPulse, frame.beamScaleLen);
+        s.kameBeamGroup.children.forEach((child, idx) => {
+          const mat = (child as THREE.Mesh).material as THREE.MeshBasicMaterial;
+          const baseOp = idx === 0 ? 0.98 : idx === 1 ? 0.48 : idx === 2 ? 0.42 : 0.28;
+          mat.opacity = baseOp * frame.beamOpacity;
+        });
+        if (Math.random() < 0.78) {
+          const along = palmOrigin.clone().addScaledVector(beamDir, Math.random() * 26 * frame.beamScaleLen);
+          this.cinemaMistManager?.spawnLightningTrailSegment(
+            along,
+            beamDir,
+            '#38bdf8',
+            '#ffffff',
+            1.15,
+            true
+          );
+        }
+      } else {
+        s.kameBeamGroup.visible = false;
+      }
+    }
+
+    if (s.kameExplosionMesh) {
+      if (s.elapsed >= 2.52 && s.elapsed <= 3.72) {
+        const ep = (s.elapsed - 2.52) / 1.2;
+        s.kameExplosionMesh.visible = true;
+        s.kameExplosionMesh.position.copy(s.origin).addScaledVector(horizFwd, 19).add(new THREE.Vector3(0, 1.5, 0));
+        const exScale = 0.4 + Math.sin(Math.min(1, ep * 1.4) * Math.PI * 0.5) * 3.8;
+        s.kameExplosionMesh.scale.setScalar(exScale);
+        (s.kameExplosionMesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (1 - ep) * 0.65);
+      } else {
+        s.kameExplosionMesh.visible = false;
+      }
+    }
+
+    // Hollow Purple Dual Blue + Red spiraling orbs merging before release
+    if (s.dualOrbBlue && s.dualOrbRed) {
+      if (s.elapsed < 5.6) {
+        const center = s.origin.clone().addScaledVector(horizFwd, 1.55).add(new THREE.Vector3(0, 1.35 + frame.heroPosOffsetY, 0));
+        const mergeP = THREE.MathUtils.clamp((s.elapsed - 3.6) / 2.0, 0, 1);
+        const radius = THREE.MathUtils.lerp(1.45, 0.08, mergeP);
+        const spin = s.elapsed * 5.2 + mergeP * Math.PI * 4;
+        s.dualOrbBlue.visible = true;
+        s.dualOrbRed.visible = true;
+        s.dualOrbBlue.position.copy(center).addScaledVector(rightVec, Math.cos(spin) * radius).add(new THREE.Vector3(0, Math.sin(spin) * radius * 0.55, 0));
+        s.dualOrbRed.position.copy(center).addScaledVector(rightVec, -Math.cos(spin) * radius).add(new THREE.Vector3(0, -Math.sin(spin) * radius * 0.55, 0));
+        const orbS = 0.75 + mergeP * 0.65;
+        s.dualOrbBlue.scale.setScalar(orbS);
+        s.dualOrbRed.scale.setScalar(orbS);
+      } else {
+        s.dualOrbBlue.visible = false;
+        s.dualOrbRed.visible = false;
+      }
+    }
+
+    // Only Saitama's Serious Punch shifts targets along the horizontal shock-cone corridor
+    if (isSeriousPunch && s.elapsed >= 1.85) {
+      const slideT = s.elapsed - 1.85;
+      for (let i = 0; i < s.targets.length; i++) {
+        const tg = s.targets[i];
+        const bot = this.bots.find(b => b.id === tg.botId);
+        if (!bot || !bot.isAlive) continue;
+        const slideP = Math.min(1, slideT / 0.85);
+        bot.pos.lerpVectors(tg.startPos, tg.peakPos, slideP);
+        bot.mesh.position.copy(bot.pos);
+      }
+    }
+
+    // Flash's Speed Force Tornado lifts & spins the 3–4 enemies upward inside the funnel!
+    if (style === 'infinite_mass_punch' && s.targets.length > 0 && s.elapsed >= 0.45 && s.elapsed < cues.explosionAt) {
+      const center = new THREE.Vector3();
+      s.targets.forEach(tg => center.add(tg.startPos));
+      center.divideScalar(s.targets.length);
+      const liftP = THREE.MathUtils.clamp((s.elapsed - 0.45) / (cues.explosionAt - 0.65), 0, 1);
+      for (let i = 0; i < s.targets.length; i++) {
+        const tg = s.targets[i];
+        const bot = this.bots.find(b => b.id === tg.botId);
+        if (!bot || !bot.isAlive) continue;
+        const ang = s.elapsed * (4.8 + i * 0.4) + (i / s.targets.length) * Math.PI * 2;
+        const rad = THREE.MathUtils.lerp(2.2, 3.8, liftP);
+        bot.pos.set(center.x + Math.cos(ang) * rad, s.origin.y + 0.4 + liftP * (6.2 + (i % 2) * 1.4), center.z + Math.sin(ang) * rad);
+        bot.mesh.position.copy(bot.pos);
+        bot.mesh.rotation.y = ang * 2.0;
+      }
+    }
+
+    // Green Lantern's Deep-Space Emerald Cages lift & suspend each enemy around the Power Battery!
+    if (style === 'lantern_construct_assault' && s.targets.length > 0 && s.elapsed >= 1.05 && s.elapsed < cues.explosionAt) {
+      const center = new THREE.Vector3();
+      s.targets.forEach(tg => center.add(tg.startPos));
+      center.divideScalar(s.targets.length);
+      const liftP = THREE.MathUtils.clamp((s.elapsed - 1.05) / 2.6, 0, 1);
+      const liftSmooth = liftP * liftP * (3 - 2 * liftP);
+      for (let i = 0; i < s.targets.length; i++) {
+        const tg = s.targets[i];
+        const bot = this.bots.find(b => b.id === tg.botId);
+        if (!bot || !bot.isAlive) continue;
+        const ang = (i / Math.max(1, s.targets.length)) * Math.PI * 2 + s.elapsed * 0.65;
+        const tx = THREE.MathUtils.lerp(tg.startPos.x, center.x + Math.cos(ang) * 4.1, liftSmooth);
+        const tz = THREE.MathUtils.lerp(tg.startPos.z, center.z + Math.sin(ang) * 4.1, liftSmooth);
+        const ty = THREE.MathUtils.lerp(s.origin.y + 0.8, s.origin.y + 4.8 + (i % 2) * 1.15, liftSmooth);
+        bot.pos.set(tx, ty, tz);
+        bot.mesh.position.copy(bot.pos);
+        bot.mesh.rotation.y = s.elapsed * 2.0 + i;
+      }
+    }
+
+    // Superman's skybound twin heat-vision lasers eliminate enemies ONE BY ONE!
+    if (style === 'solar_flare' && s.targets.length > 0 && s.elapsed >= 0.95 && s.elapsed < 4.25) {
+      const segDur = (4.25 - 0.95) / s.targets.length;
+      for (let i = 0; i < s.targets.length; i++) {
+        const tg = s.targets[i];
+        const killAt = 0.95 + (i + 0.72) * segDur;
+        if (!tg.destroyed && s.elapsed >= killAt) {
+          const bot = this.bots.find(b => b.id === tg.botId);
+          this.cinemaMistManager?.spawnImpactBurst(
+            tg.startPos.clone().add(new THREE.Vector3(0, 1.0, 0)),
+            '#ef4444',
+            '#fde047',
+            2.4,
+            true,
+            { useMist: true, useLightning: false, useShards: true, secondaryColor: '#fb923c' }
+          );
+          this.worldSimulator?.triggerCameraShake(1.6, 0.35);
+          soundEngine.playShockwaveImpact(2.4);
+          if (bot && bot.isAlive) {
+            const applied = this.damageBot(bot, 9999, true, 'ultimate');
+            this.totalDamage += applied;
+            this.shotsHit += 1;
+          }
+          tg.destroyed = true;
+        }
+      }
+    }
+
+    // Batman's 3D Batmobile rams & eliminates enemies ONE BY ONE inside the pitch-black void!
+    if (style === 'batwing_orbital_strike' && s.targets.length > 0 && s.elapsed >= 2.4 && s.elapsed < 5.8) {
+      const segDur = (5.8 - 2.4) / s.targets.length;
+      for (let i = 0; i < s.targets.length; i++) {
+        const tg = s.targets[i];
+        const hitAt = 2.4 + (i + 0.8) * segDur;
+        if (!tg.destroyed && s.elapsed >= hitAt) {
+          const bot = this.bots.find(b => b.id === tg.botId);
+          this.cinemaMistManager?.spawnImpactBurst(
+            tg.startPos.clone().add(new THREE.Vector3(0, 1.1, 0)),
+            '#f59e0b',
+            '#fef08a',
+            2.6,
+            true,
+            { useMist: true, useLightning: true, useShards: true, secondaryColor: '#38bdf8' }
+          );
+          this.worldSimulator?.triggerCameraShake(2.2, 0.42);
+          soundEngine.playShockwaveImpact(3.1);
+          if (bot && bot.isAlive) {
+            const applied = this.damageBot(bot, 9999, true, 'ultimate');
+            this.totalDamage += applied;
+            this.shotsHit += 1;
+          }
+          tg.destroyed = true;
+        }
+      }
+    }
+
+    // Zenitsu's Thunderclap & Flash: Sixfold dashes across enemies ONE BY ONE during Phase 4 (3.00s - 4.80s)
+    if (style === 'zenitsu_flaming_thunder' && s.targets.length > 0 && s.elapsed >= 3.00 && s.elapsed < 4.80) {
+      const segDur = (4.80 - 3.00) / s.targets.length;
+      for (let i = 0; i < s.targets.length; i++) {
+        const tg = s.targets[i];
+        const slashAt = 3.00 + (i + 0.45) * segDur;
+        if (!tg.staggeredHitFired && s.elapsed >= slashAt) {
+          tg.staggeredHitFired = true;
+          const bot = this.bots.find(b => b.id === tg.botId);
+          if (bot) bot.frozenTimer = Math.max(bot.frozenTimer, 3.0);
+          this.cinemaMistManager?.spawnImpactBurst(
+            tg.startPos.clone().add(new THREE.Vector3(0, 1.15, 0)),
+            '#fde047',
+            '#f97316',
+            2.65,
+            true,
+            { useMist: true, useLightning: true, useShards: true, secondaryColor: '#ffffff' }
+          );
+          this.worldSimulator?.triggerCameraShake(2.1, 0.38);
+          soundEngine.playZenitsuThunder(false);
+        }
+      }
+    }
+    if (style === 'zenitsu_flaming_thunder' && !s.zenitsuFlashFired && s.elapsed >= 5.12) {
+      s.zenitsuFlashFired = true;
+      this.worldSimulator?.triggerCameraShake(2.4, 0.42);
+      soundEngine.playShockwaveImpact(2.6);
+      soundEngine.playZenitsuThunder(false);
+    }
+
+    // Tanjiro's Sun Halo Dragon Head Dance sweeps flaming crescent slashes through enemies ONE BY ONE!
+    if (style === 'tanjiro_sun_halo_dragon' && s.targets.length > 0 && s.elapsed >= 3.15 && s.elapsed < 5.2) {
+      const segDur = (5.2 - 3.15) / s.targets.length;
+      for (let i = 0; i < s.targets.length; i++) {
+        const tg = s.targets[i];
+        const slashAt = 3.15 + (i + 0.4) * segDur;
+        if (!tg.staggeredHitFired && s.elapsed >= slashAt) {
+          tg.staggeredHitFired = true;
+          const bot = this.bots.find(b => b.id === tg.botId);
+          if (bot) bot.frozenTimer = Math.max(bot.frozenTimer, 2.5);
+          this.cinemaMistManager?.spawnImpactBurst(
+            tg.startPos.clone().add(new THREE.Vector3(0, 1.2, 0)),
+            '#f97316',
+            '#fef08a',
+            2.65,
+            true,
+            { useMist: true, useLightning: false, useShards: true, secondaryColor: '#dc2626' }
+          );
+          this.worldSimulator?.triggerCameraShake(1.75, 0.32);
+          soundEngine.playTanjiroSolarSlash(i);
+        }
+      }
+    }
+
+    // Muzan's 9 Bone-Barbed Biokinesis Spine Whips lash & pin enemies ONE BY ONE before Black Blood Shockwave!
+    if (style === 'muzan_black_blood' && s.targets.length > 0 && s.elapsed >= 1.45 && s.elapsed < 3.55) {
+      const segDur = (3.55 - 1.45) / s.targets.length;
+      for (let i = 0; i < s.targets.length; i++) {
+        const tg = s.targets[i];
+        const lashAt = 1.45 + (i + 0.45) * segDur;
+        if (!tg.staggeredHitFired && s.elapsed >= lashAt) {
+          tg.staggeredHitFired = true;
+          const bot = this.bots.find(b => b.id === tg.botId);
+          if (bot) bot.frozenTimer = Math.max(bot.frozenTimer, 3.0);
+          this.cinemaMistManager?.spawnImpactBurst(
+            tg.startPos.clone().add(new THREE.Vector3(0, 1.15, 0)),
+            '#e11d48',
+            '#3b0764',
+            2.5,
+            true,
+            { useMist: true, useLightning: false, useShards: true, secondaryColor: '#fda4af' }
+          );
+          this.worldSimulator?.triggerCameraShake(1.85, 0.34);
+          soundEngine.playMuzanWhipCrack(i);
+        }
+      }
+    }
+
+    // Rimuru's Megiddo refracted droplet-lasers zap enemies ONE BY ONE in Phase 1, then Beelzebuth pulls them inward in Phase 3!
+    if (style === 'rimuru_void_azathoth' && s.targets.length > 0) {
+      if (s.elapsed >= 0.45 && s.elapsed < 1.75) {
+        const segDur = (1.75 - 0.45) / s.targets.length;
+        for (let i = 0; i < s.targets.length; i++) {
+          const tg = s.targets[i];
+          const zapAt = 0.45 + (i + 0.4) * segDur;
+          if (!tg.staggeredHitFired && s.elapsed >= zapAt) {
+            tg.staggeredHitFired = true;
+            const bot = this.bots.find(b => b.id === tg.botId);
+            if (bot) bot.frozenTimer = Math.max(bot.frozenTimer, 4.2);
+            this.cinemaMistManager?.spawnImpactBurst(
+              tg.startPos.clone().add(new THREE.Vector3(0, 1.15, 0)),
+              '#38bdf8',
+              '#ffffff',
+              2.2,
+              true,
+              { useMist: true, useLightning: false, useShards: true, secondaryColor: '#bae6fd' }
+            );
+            this.worldSimulator?.triggerCameraShake(1.1, 0.2);
+            soundEngine.playRimuruMegiddoZap(i);
+          }
+        }
+      } else if (s.elapsed >= 3.05 && s.elapsed < 4.55) {
+        const center = new THREE.Vector3();
+        s.targets.forEach(tg => center.add(tg.startPos));
+        center.divideScalar(s.targets.length);
+        const pullCenter = s.origin.clone().lerp(center, 0.58);
+        pullCenter.y = s.origin.y + 2.4;
+        const pp = THREE.MathUtils.clamp((s.elapsed - 3.05) / 1.45, 0, 1);
+        for (let i = 0; i < s.targets.length; i++) {
+          const tg = s.targets[i];
+          const bot = this.bots.find(b => b.id === tg.botId);
+          if (!bot || !bot.isAlive) continue;
+          const ang = s.elapsed * 3.8 + (i / Math.max(1, s.targets.length)) * Math.PI * 2;
+          const orbitRad = THREE.MathUtils.lerp(2.6, 0.55, pp);
+          bot.pos.lerpVectors(
+            tg.startPos,
+            new THREE.Vector3(
+              pullCenter.x + Math.cos(ang) * orbitRad,
+              pullCenter.y + Math.sin(s.elapsed * 4 + i) * 0.45,
+              pullCenter.z + Math.sin(ang) * orbitRad
+            ),
+            Math.pow(pp, 0.75)
+          );
+          bot.mesh.position.copy(bot.pos);
+          bot.mesh.rotation.y = ang * 1.6;
+        }
+      }
+    }
+
+    // Sung Jin-Woo's Shadow Legion blitz slashes targets sequentially during Phase 3 (3.45s - 5.25s)
+    if (style === 'jinwoo_shadow_monarch' && s.targets.length > 0 && s.elapsed >= 3.45 && s.elapsed < 5.25) {
+      const segDur = (5.25 - 3.45) / s.targets.length;
+      for (let i = 0; i < s.targets.length; i++) {
+        const tg = s.targets[i];
+        const slashAt = 3.45 + (i + 0.35) * segDur;
+        if (!tg.staggeredHitFired && s.elapsed >= slashAt) {
+          tg.staggeredHitFired = true;
+          const bot = this.bots.find(b => b.id === tg.botId);
+          if (bot) bot.frozenTimer = Math.max(bot.frozenTimer, 4.0);
+          this.cinemaMistManager?.spawnImpactBurst(
+            tg.startPos.clone().add(new THREE.Vector3(0, 1.2, 0)),
+            '#9333ea',
+            '#090316',
+            2.45,
+            true,
+            { useMist: true, useLightning: true, useShards: true, secondaryColor: '#38bdf8' }
+          );
+          this.worldSimulator?.triggerCameraShake(1.45, 0.24);
+          soundEngine.playJinwooShadowSlash(i);
+        }
+      }
+    }
+
+    // Animate colossal 3D fist/beam streaking up through the airborne enemies with STAGGERED explosions!
+    if (s.finisherMesh) {
+      if (frame.finisherProgress >= 0 && frame.finisherProgress < 1) {
+        s.finisherMesh.visible = true;
+        s.finisherMesh.position.lerpVectors(s.finisherStart, s.finisherEnd, frame.finisherProgress);
+        s.finisherMesh.lookAt(s.finisherEnd);
+
+        // Spawn trailing jagged lightning along finisher path
+        if (Math.random() < 0.72) {
+          const travelDir = s.finisherEnd.clone().sub(s.finisherStart).normalize();
+          this.cinemaMistManager?.spawnLightningTrailSegment(
+            s.finisherMesh.position.clone(),
+            travelDir,
+            s.secondaryColor,
+            '#ffffff',
+            1.05,
+            true
+          );
+        }
+
+        // Destroy each targeted enemy in a visible staggered chain as the strike tears through!
+        for (let i = 0; i < s.targets.length; i++) {
+          const tg = s.targets[i];
+          const threshold = 0.36 + i * 0.14;
+          if (!tg.destroyed && frame.finisherProgress >= threshold) {
+            const bot = this.bots.find(b => b.id === tg.botId);
+            this.cinemaMistManager?.spawnImpactBurst(
+              tg.peakPos.clone(),
+              s.accentColor,
+              s.palette.mistColor,
+              2.65,
+              true,
+              { useMist: true, useLightning: true, useShards: true, secondaryColor: s.secondaryColor }
+            );
+            this.spawnSigilRing(tg.peakPos.clone(), s.secondaryColor, 10, 420);
+            if (bot && bot.isAlive) {
+              const applied = this.damageBot(bot, 9999, true, 'ultimate');
+              this.totalDamage += applied;
+              this.shotsHit += 1;
+            }
+            tg.destroyed = true;
+          }
+        }
+      } else {
+        s.finisherMesh.visible = false;
+      }
+    }
+
+    // Apply orbiting / switching cinematic camera clipped safely clear of arena walls/obstacles!
+    const simShake = this.worldSimulator?.sampleCameraShake() ?? { pitchOffset: 0, yawOffset: 0, rollOffset: 0 };
+    const camRay = frame.camPos.clone().sub(frame.camLookAt);
+    const fullDist = camRay.length();
+    const safeCamPos = frame.camPos.clone();
+    if (fullDist > 0.01 && this.builtMap) {
+      const clippedDist = clipCameraRayAgainstObstacles(
+        frame.camLookAt,
+        frame.camPos,
+        this.builtMap.obstacles,
+        this.snappedFloraIds
+      );
+      if (clippedDist < fullDist) {
+        safeCamPos.copy(frame.camLookAt).addScaledVector(camRay.divideScalar(fullDist), Math.max(1.25, clippedDist));
+      }
+    }
+    const groundAtCam = this.worldSimulator
+      ? this.worldSimulator.getGroundHeightAt(safeCamPos.x, safeCamPos.z)
+      : 0;
+    safeCamPos.y = Math.max(groundAtCam + 0.52, safeCamPos.y + simShake.pitchOffset * 1.4);
+
+    this.camera.position.copy(safeCamPos);
+    this.camera.fov = THREE.MathUtils.damp(this.camera.fov, frame.camFov, 10, delta);
+    this.camera.updateProjectionMatrix();
+    this.camera.lookAt(frame.camLookAt);
+
+    // Push live banner progress to React HUD
+    this.callbacks.onUltimateCinematicChanged?.({
+      active: true,
+      title: s.title,
+      subtitle: s.subtitle,
+      phaseLabel: frame.phaseLabel,
+      accentColor: s.accentColor,
+      progress: Math.min(1, s.elapsed / s.duration),
+      invertFlash: style === 'zenitsu_flaming_thunder' && s.elapsed >= 2.84 && s.elapsed <= 2.95,
+    });
+
+    if (s.elapsed >= s.duration) {
+      this.skipUltimateCinematic();
+    }
+  }
+
+  private spawnPersistentShadowArmy(durationSec: number = 15.0) {
+    this.disposeShadowArmy();
+    const soldiers = buildShadowArmySquad();
+    const fwd = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+    const right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
+
+    for (const s of soldiers) {
+      const x = this.playerPos.x + right.x * s.formationOffset.x + fwd.x * s.formationOffset.z;
+      const z = this.playerPos.z + right.z * s.formationOffset.x + fwd.z * s.formationOffset.z;
+      const gy = this.worldSimulator ? this.worldSimulator.getGroundHeightAt(x, z) : 0;
+      s.group.position.set(x, gy, z);
+      s.group.rotation.y = Math.atan2(fwd.x, fwd.z);
+      animateShadowSoldier(s, 0, 1, 1, 0, 0);
+      this.scene.add(s.group);
+    }
+
+    this.shadowArmy = {
+      soldiers,
+      remainingSec: durationSec,
+      durationSec,
+      elapsedSec: 0,
+    };
+    soundEngine.playJinwooAriseRumble();
+    this.callbacks.onPowerUpActive?.(`SHADOW LEGION ACTIVE (${Math.round(durationSec)}s)!`, 2.6);
+  }
+
+  private updateShadowArmy(delta: number) {
+    const army = this.shadowArmy;
+    if (!army) return;
+
+    army.remainingSec -= delta;
+    army.elapsedSec += delta;
+
+    if (army.remainingSec <= 0) {
+      soundEngine.playJinwooShadowDismiss();
+      this.disposeShadowArmy();
+      return;
+    }
+
+    const fadeWindow = 1.8;
+    const isFadingOut = army.remainingSec < fadeWindow;
+    const dissolveT = isFadingOut ? THREE.MathUtils.clamp(army.remainingSec / fadeWindow, 0, 1) : 1.0;
+
+    const fwd = new THREE.Vector3(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw)).normalize();
+    const right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
+    const aliveBots = this.bots.filter(b => b.isAlive);
+
+    for (let i = 0; i < army.soldiers.length; i++) {
+      const s = army.soldiers[i];
+      s.attackCooldown = Math.max(0, s.attackCooldown - delta);
+      if (s.attackAnimTimer > 0) {
+        s.attackAnimTimer = Math.max(0, s.attackAnimTimer - delta);
+      }
+
+      // Find nearest alive bot within 24m of player
+      let targetBot: (typeof aliveBots)[number] | null = null;
+      let bestDistSq = 24 * 24;
+      for (const b of aliveBots) {
+        const dx = b.pos.x - this.playerPos.x;
+        const dz = b.pos.z - this.playerPos.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          targetBot = b;
+        }
+      }
+
+      // Determine desired destination (combat charge vs V-formation escort)
+      let goalX = this.playerPos.x + right.x * s.formationOffset.x + fwd.x * s.formationOffset.z;
+      let goalZ = this.playerPos.z + right.z * s.formationOffset.x + fwd.z * s.formationOffset.z;
+      let lookX = goalX + fwd.x * 6;
+      let lookZ = goalZ + fwd.z * 6;
+
+      if (targetBot && !isFadingOut) {
+        const flankAng = i * ((Math.PI * 2) / 7) + army.elapsedSec * 0.45;
+        const standOff = s.role === 'tusk' ? 6.8 : 2.1;
+        goalX = targetBot.pos.x + Math.cos(flankAng) * standOff;
+        goalZ = targetBot.pos.z + Math.sin(flankAng) * standOff;
+        lookX = targetBot.pos.x;
+        lookZ = targetBot.pos.z;
+      }
+
+      const dx = goalX - s.group.position.x;
+      const dz = goalZ - s.group.position.z;
+      const dist = Math.hypot(dx, dz);
+      let moveFactor = 0;
+
+      if (dist > 0.35 && !isFadingOut) {
+        const step = Math.min(dist, s.speed * delta);
+        s.group.position.x += (dx / dist) * step;
+        s.group.position.z += (dz / dist) * step;
+        moveFactor = THREE.MathUtils.clamp(dist / 3.0, 0.25, 1.0);
+      }
+
+      const gy = this.worldSimulator
+        ? this.worldSimulator.getGroundHeightAt(s.group.position.x, s.group.position.z)
+        : 0;
+      s.group.position.y = gy;
+      s.group.rotation.y = Math.atan2(lookX - s.group.position.x, lookZ - s.group.position.z);
+
+      // Periodic real damage attack on target bot
+      if (targetBot && !isFadingOut && s.attackCooldown <= 0) {
+        const bd = Math.hypot(
+          targetBot.pos.x - s.group.position.x,
+          targetBot.pos.z - s.group.position.z
+        );
+        if (bd <= s.attackRange + (s.role === 'tusk' ? 0 : 1.0)) {
+          s.attackCooldown = s.role === 'beru' ? 1.05 : s.role === 'iron' ? 1.55 : 1.25;
+          s.attackAnimTimer = 0.42;
+          const dealt = this.quadDamageTimer > 0 ? Math.round(s.damage * 1.6) : s.damage;
+          this.damageBot(targetBot, dealt, false);
+          this.totalDamage += dealt;
+          this.shotsHit += 1;
+          this.cinemaMistManager?.spawnImpactBurst(
+            targetBot.pos.clone().add(new THREE.Vector3(0, 1.2, 0)),
+            s.role === 'beru' ? '#22d3ee' : s.role === 'tusk' ? '#e11d48' : '#a855f7',
+            '#090316',
+            1.35,
+            false,
+            { useMist: true, useLightning: s.role === 'igris', useShards: true, secondaryColor: '#38bdf8' }
+          );
+          if (i < 2 || Math.random() < 0.35) {
+            soundEngine.playJinwooShadowSlash(i);
+          }
+        }
+      }
+
+      const atkPulse = s.attackAnimTimer > 0 ? 1 - s.attackAnimTimer / 0.42 : 0;
+      animateShadowSoldier(s, army.elapsedSec, dissolveT, dissolveT, moveFactor, atkPulse);
+    }
+  }
+
+  private disposeShadowArmy() {
+    if (!this.shadowArmy) return;
+    for (const s of this.shadowArmy.soldiers) {
+      this.scene.remove(s.group);
+      disposeShadowSoldierRig(s);
+    }
+    this.shadowArmy = null;
   }
 }

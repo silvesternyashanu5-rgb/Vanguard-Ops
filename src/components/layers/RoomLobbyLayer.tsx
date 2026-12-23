@@ -30,6 +30,8 @@ interface RoomLobbyLayerProps {
   equippedWeapon: WeaponData;
   activeMap: ArenaMap;
   selectedMode: GameMode;
+  playerLevel?: number;
+  playerDisplayName?: string;
   onSelectMap: (map: ArenaMap) => void;
   onSelectMode: (mode: GameMode) => void;
   onLaunchMatch: (room: MultiplayerRoomState) => void;
@@ -49,13 +51,17 @@ export const RoomLobbyLayer: React.FC<RoomLobbyLayerProps> = ({
   equippedWeapon,
   activeMap,
   selectedMode,
+  playerLevel = 0,
+  playerDisplayName,
   onSelectMap,
   onSelectMode,
   onLaunchMatch,
   onBack,
 }) => {
+  const effectiveRoomName = playerDisplayName?.trim() || playerOperator.name;
   const [roomState, setRoomState] = useState<MultiplayerRoomState | null>(null);
   const [chatInput, setChatInput] = useState('');
+  const [localChatEchoes, setLocalChatEchoes] = useState<Array<{ id: string; sender: string; text: string; time: string }>>([]);
   const [copiedCode, setCopiedCode] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
@@ -84,9 +90,10 @@ export const RoomLobbyLayer: React.FC<RoomLobbyLayerProps> = ({
       roomCode: 'MP-7821',
       mode: selectedMode,
       mapId: activeMap.id,
-      playerName: playerOperator.name,
+      playerName: effectiveRoomName,
       operatorId: playerOperator.id,
       operatorName: playerOperator.name,
+      level: playerLevel,
       isRanked: false,
     });
 
@@ -122,11 +129,33 @@ export const RoomLobbyLayer: React.FC<RoomLobbyLayerProps> = ({
   };
 
   const handleSendMessage = () => {
-    if (!chatInput.trim()) return;
+    const trimmed = chatInput.trim();
+    if (!trimmed) return;
     soundEngine.playUIClick('tab');
-    multiplayerClient.sendChat(playerOperator.name, chatInput.trim());
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    setLocalChatEchoes(prev => [
+      ...prev.slice(-19),
+      {
+        id: `room_local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        sender: playerOperator.name,
+        text: trimmed,
+        time: nowTime,
+      },
+    ]);
+    multiplayerClient.sendChat(playerOperator.name, trimmed);
     setChatInput('');
   };
+
+  const displayedMessages = React.useMemo(() => {
+    const serverMsgs = roomState?.chatMessages || [];
+    const merged = [...serverMsgs];
+    for (const localMsg of localChatEchoes) {
+      if (!merged.some(m => m.sender === localMsg.sender && m.text === localMsg.text)) {
+        merged.push(localMsg);
+      }
+    }
+    return merged.slice(-30);
+  }, [roomState?.chatMessages, localChatEchoes]);
 
   const handleCopyCode = () => {
     navigator.clipboard.writeText(roomState?.roomCode || 'MP-7821');
@@ -152,7 +181,9 @@ export const RoomLobbyLayer: React.FC<RoomLobbyLayerProps> = ({
           </button>
           <div className="h-4 w-px bg-zinc-700 shrink-0" />
           <h1 className="text-sm lg:text-xl font-bold font-heading uppercase tracking-wider text-white flex items-center space-x-2 min-w-0">
-            <span className="text-amber-400 whitespace-nowrap">MULTIPLAYER</span>
+            <span className="text-amber-400 whitespace-nowrap truncate max-w-[160px] sm:max-w-[260px]">
+              {effectiveRoomName}
+            </span>
             <span className="hidden md:inline text-xs text-zinc-400 font-mono-tactical">
               ({players.length}/{maxPlayers})
             </span>
@@ -396,12 +427,12 @@ export const RoomLobbyLayer: React.FC<RoomLobbyLayerProps> = ({
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto space-y-1.5 py-2 text-[11px] lg:text-xs font-mono-tactical text-zinc-300">
-            {(roomState?.chatMessages || []).map(msg => (
+            {displayedMessages.map(msg => (
               <div key={msg.id} className="bg-zinc-900/60 p-1.5 lg:p-2 rounded border border-zinc-800/80 leading-snug">
                 <span className={msg.sender === 'SYSTEM' ? 'text-amber-400 font-bold' : 'text-cyan-400 font-bold'}>
                   {msg.sender}:{' '}
                 </span>
-                <span>{msg.text}</span>
+                <span className="break-words">{msg.text}</span>
               </div>
             ))}
           </div>
@@ -413,7 +444,7 @@ export const RoomLobbyLayer: React.FC<RoomLobbyLayerProps> = ({
               value={chatInput}
               onChange={e => setChatInput(e.target.value)}
               onKeyDown={e => e.key === 'Enter' && handleSendMessage()}
-              className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-xs text-white placeholder-zinc-500 outline-none focus:border-amber-400"
+              className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-xs text-white placeholder-zinc-500 outline-none focus:border-amber-400 select-text"
             />
             <button
               onClick={handleSendMessage}

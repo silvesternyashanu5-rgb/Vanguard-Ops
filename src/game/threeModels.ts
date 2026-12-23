@@ -13,6 +13,8 @@ import {
   makeLeatherMaterial,
   makeSkinMaterial,
 } from './realisticAnatomy';
+import { createSaitamaMeshV2 } from './saitamaModel';
+import { createYujiMesh } from './yujiModel';
 
 export { getConcreteSlabMaps, getConcreteWallMaps, getRockBumpMap, getRockNormalMap };
 
@@ -900,10 +902,10 @@ export function createWeaponMesh(weapon: WeaponData): THREE.Group {
 }
 
 /**
- * Creates Saitama's face texture (clean derpy/blank expression or intense serious mode manga shading)
+ * Creates Saitama's face texture (casual, serious, or Terra 1–5 Nova awakened modes)
  */
-export function createSaitamaFaceTexture(isSerious: boolean): THREE.CanvasTexture {
-  const key = `saitama_face_${isSerious}`;
+export function createSaitamaFaceTexture(isSerious: boolean, terraLevel: number = 0): THREE.CanvasTexture {
+  const key = `saitama_face_${isSerious}_${terraLevel}`;
   if (textureCache.has(key)) return textureCache.get(key)!;
 
   const canvas = document.createElement('canvas');
@@ -913,8 +915,8 @@ export function createSaitamaFaceTexture(isSerious: boolean): THREE.CanvasTextur
 
   // Anatomical skin base with warm crown, temple warmth, and darker occipital skull/nape shading
   const baseGrad = ctx.createLinearGradient(0, 0, 0, 512);
-  baseGrad.addColorStop(0, '#e3b595');
-  baseGrad.addColorStop(0.45, '#e8be9e');
+  baseGrad.addColorStop(0, terraLevel >= 5 ? '#f5dfc8' : '#e3b595');
+  baseGrad.addColorStop(0.45, terraLevel >= 5 ? '#fbe7d4' : '#e8be9e');
   baseGrad.addColorStop(0.76, '#cfa080');
   baseGrad.addColorStop(1, '#a8785c');
   ctx.fillStyle = baseGrad;
@@ -943,57 +945,60 @@ export function createSaitamaFaceTexture(isSerious: boolean): THREE.CanvasTextur
     ctx.fillRect(px, py, 2, 2);
   }
 
-  if (!isSerious) {
+  // Terra 4–5 subtle cosmic energy fractures across temples
+  if (terraLevel >= 4) {
+    ctx.strokeStyle = terraLevel === 5 ? 'rgba(250, 204, 21, 0.72)' : 'rgba(244, 63, 94, 0.62)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(135, 165); ctx.lineTo(158, 196); ctx.lineTo(148, 222);
+    ctx.moveTo(377, 165); ctx.lineTo(354, 196); ctx.lineTo(364, 222);
+    ctx.stroke();
+  }
+
+  if (!isSerious && terraLevel === 0) {
     // Iconic derpy / casual blank expression
     ctx.fillStyle = '#ffffff';
     ctx.strokeStyle = '#18181b';
     ctx.lineWidth = 5;
 
-    // Left oval eye
     ctx.beginPath();
     ctx.ellipse(195, 230, 22, 26, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
-    // Right oval eye
     ctx.beginPath();
     ctx.ellipse(317, 230, 22, 26, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
-    // Simple dot pupils
     ctx.fillStyle = '#18181b';
     ctx.beginPath();
     ctx.arc(195, 230, 7, 0, Math.PI * 2);
     ctx.arc(317, 230, 7, 0, Math.PI * 2);
     ctx.fill();
 
-    // Minimal curved eyebrows
     ctx.lineWidth = 4;
     ctx.beginPath();
     ctx.moveTo(170, 190); ctx.quadraticCurveTo(195, 180, 220, 190);
     ctx.moveTo(292, 190); ctx.quadraticCurveTo(317, 180, 342, 190);
     ctx.stroke();
 
-    // Minimal nose
     ctx.beginPath();
     ctx.moveTo(256, 265); ctx.lineTo(250, 285); ctx.lineTo(262, 285);
     ctx.stroke();
 
-    // Casual neutral mouth line
     ctx.lineWidth = 5;
     ctx.beginPath();
     ctx.moveTo(215, 340); ctx.lineTo(297, 340);
     ctx.stroke();
   } else {
-    // SERIOUS MODE: Intense manga speedlines, dark shadows and piercing glare
+    // SERIOUS / TERRA MODE: Intense manga speedlines, dark shadows and glowing irises
     const grad = ctx.createLinearGradient(0, 120, 0, 230);
-    grad.addColorStop(0, 'rgba(15, 23, 42, 0.9)');
+    grad.addColorStop(0, 'rgba(15, 23, 42, 0.92)');
     grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(100, 120, 312, 140);
 
-    // Speedline hatching across brow
     ctx.strokeStyle = '#0f172a';
     ctx.lineWidth = 2.5;
     for (let x = 140; x <= 370; x += 10) {
@@ -1003,14 +1008,12 @@ export function createSaitamaFaceTexture(isSerious: boolean): THREE.CanvasTextur
       ctx.stroke();
     }
 
-    // Heavy angled eyebrows
     ctx.lineWidth = 9;
     ctx.beginPath();
     ctx.moveTo(150, 205); ctx.lineTo(235, 222);
     ctx.moveTo(362, 205); ctx.lineTo(277, 222);
     ctx.stroke();
 
-    // Sharp warrior eyes
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
     ctx.moveTo(160, 225); ctx.lineTo(230, 233); ctx.lineTo(220, 246); ctx.lineTo(165, 240); ctx.closePath();
@@ -1022,14 +1025,13 @@ export function createSaitamaFaceTexture(isSerious: boolean): THREE.CanvasTextur
     ctx.fill();
     ctx.stroke();
 
-    // Intense glowing pupils
-    ctx.fillStyle = '#ef4444';
+    const irisColors = ['#ef4444', '#f59e0b', '#38bdf8', '#c084fc', '#fb7185', '#fde047'];
+    ctx.fillStyle = irisColors[Math.min(5, terraLevel)] || '#ef4444';
     ctx.beginPath();
-    ctx.arc(195, 236, 6, 0, Math.PI * 2);
-    ctx.arc(317, 236, 6, 0, Math.PI * 2);
+    ctx.arc(195, 236, terraLevel >= 3 ? 8 : 6, 0, Math.PI * 2);
+    ctx.arc(317, 236, terraLevel >= 3 ? 8 : 6, 0, Math.PI * 2);
     ctx.fill();
 
-    // Clenched serious mouth
     ctx.lineWidth = 6;
     ctx.beginPath();
     ctx.moveTo(215, 350); ctx.lineTo(256, 344); ctx.lineTo(297, 350);
@@ -1043,67 +1045,88 @@ export function createSaitamaFaceTexture(isSerious: boolean): THREE.CanvasTextur
 }
 
 /**
- * Procedural 3D Model of SAITAMA (The One Punch Hero)
- * Realistic sculpted anatomical build, wrinkled cloth jumpsuit, burgundy leather gauntlets & belt,
- * sculpted cranium + ears + anatomical neck, and shoulder-draped asymmetric pleated white cape.
+ * Procedural 3D Model of SAITAMA (The One Punch Hero + Terra 1 to Terra 5 Nova Forms)
  */
 export function createSaitamaMesh(skin: OperatorSkin, weapon: WeaponData): THREE.Group {
   const group = new THREE.Group();
   group.name = 'Saitama_OnePunchHero';
 
-  const isSerious = skin.camoPattern === 'saitama_serious';
-  const isOppai = skin.camoPattern === 'saitama_oppai';
-  const isTracksuit = skin.camoPattern === 'saitama_tracksuit';
+  const pat = skin.camoPattern || 'saitama_classic';
+  const terraMatch = /^saitama_terra([1-5])$/.exec(pat);
+  const terraLevel = terraMatch ? parseInt(terraMatch[1], 10) : 0;
 
-  // Primary suit material (rich matte ochre jumpsuit with baked fabric wrinkle relief)
-  const suitColor = isOppai ? '#dc2626' : isTracksuit ? '#0284c7' : isSerious ? '#b58516' : '#b88c22';
+  const isSerious = pat === 'saitama_serious' || terraLevel > 0;
+  const isOppai = pat === 'saitama_oppai';
+  const isTracksuit = pat === 'saitama_tracksuit';
+
+  const terraSuitColors: Record<number, string> = {
+    1: '#d97706', // Terra 1: Amber Battle Gold
+    2: '#ca8a04', // Terra 2: Cosmic Gold w/ Cyan trims
+    3: '#581c87', // Terra 3: Orbital Ultraviolet Suit
+    4: '#881337', // Terra 4: Star-Splitter Crimson Void
+    5: '#f8fafc', // Terra 5 Nova: Radiant Supernova White-Gold
+  };
+  const terraAuraColors: Record<number, string> = {
+    1: '#f59e0b',
+    2: '#38bdf8',
+    3: '#a855f7',
+    4: '#f43f5e',
+    5: '#fde047',
+  };
+
+  const suitColor =
+    terraLevel > 0
+      ? terraSuitColors[terraLevel]
+      : isOppai
+      ? '#dc2626'
+      : isTracksuit
+      ? '#0284c7'
+      : isSerious
+      ? '#b58516'
+      : '#b88c22';
+
   const suitMat = makeFabricMaterial({
     color: suitColor,
-    roughness: 0.84,
-    metalness: isSerious ? 0.08 : 0.02,
+    roughness: terraLevel >= 3 ? 0.42 : 0.84,
+    metalness: terraLevel >= 3 ? 0.35 : isSerious ? 0.08 : 0.02,
   });
 
-  // Pants match jumpsuit (or dark denim blue in Oppai hoodie form)
   const pantsMat = isOppai
     ? makeFabricMaterial({ color: '#1e3a8a', roughness: 0.88, metalness: 0.02 })
     : suitMat;
 
-  // Heavy pleated off-white linen cape
   const capeMat = makeCapeMaterial({
     color: skin.capeColor || '#eae8e1',
-    roughness: 0.86,
-    metalness: 0.02,
+    roughness: terraLevel >= 4 ? 0.52 : 0.86,
+    metalness: terraLevel >= 4 ? 0.25 : 0.02,
   });
 
-  // Wrinkled deep oxblood crimson leather gloves & dark tactical boots
   const gloveColor = skin.gloveColor && skin.gloveColor !== '#dc2626' ? skin.gloveColor : '#541616';
   const gloveMat = makeLeatherMaterial({
     color: gloveColor,
-    roughness: 0.44,
-    metalness: 0.1,
+    roughness: terraLevel >= 3 ? 0.24 : 0.44,
+    metalness: terraLevel >= 3 ? 0.65 : 0.1,
   });
   const bootMat = makeLeatherMaterial({
-    color: isOppai ? '#1e293b' : '#211010',
-    roughness: 0.46,
-    metalness: 0.12,
+    color: isOppai ? '#1e293b' : terraLevel === 5 ? '#d97706' : terraLevel === 4 ? '#18181b' : '#211010',
+    roughness: terraLevel >= 3 ? 0.28 : 0.46,
+    metalness: terraLevel >= 3 ? 0.55 : 0.12,
   });
 
-  // Dark espresso leather belt + aged brass clasp
   const beltLeatherMat = makeLeatherMaterial({
-    color: '#291610',
+    color: terraLevel >= 4 ? '#09090b' : '#291610',
     roughness: 0.48,
     metalness: 0.14,
   });
   const goldMat = new THREE.MeshStandardMaterial({
-    color: '#b88a28',
-    metalness: 0.86,
-    roughness: 0.28,
+    color: terraLevel === 5 ? '#fde047' : '#b88a28',
+    metalness: 0.88,
+    roughness: 0.24,
   });
 
-  // Sculpted skin & cranium head with micro-pore normal texture
-  const faceTex = createSaitamaFaceTexture(isSerious);
+  const faceTex = createSaitamaFaceTexture(isSerious, terraLevel);
   const skinMat = makeSkinMaterial({
-    color: '#d9a17f',
+    color: terraLevel >= 5 ? '#f5d5bb' : '#d9a17f',
     roughness: 0.48,
   });
   const headMat = makeSkinMaterial({
@@ -1112,7 +1135,6 @@ export function createSaitamaMesh(skin: OperatorSkin, weapon: WeaponData): THREE
     roughness: 0.46,
   });
 
-  // Build full sculpted, articulated realistic human body
   const body = buildRealisticHumanoidBody(group, {
     suitMat,
     pantsMat,
@@ -1122,46 +1144,43 @@ export function createSaitamaMesh(skin: OperatorSkin, weapon: WeaponData): THREE
     headMat,
     beltMat: isOppai ? undefined : beltLeatherMat,
     buckleMat: isOppai ? undefined : goldMat,
-    shoulderScale: 1.07,
+    shoulderScale: 1.07 + terraLevel * 0.025,
     armPose: 'heroic_idle',
     addEarsAndNose: true,
     rotateHeadFaceForward: true,
   });
 
-  // Subtle jumpsuit zipper & collar trim
   if (!isOppai) {
     const zipper = new THREE.Mesh(
       new THREE.BoxGeometry(0.014, 0.34, 0.015),
-      new THREE.MeshStandardMaterial({ color: '#18181b', metalness: 0.8, roughness: 0.3 })
+      new THREE.MeshStandardMaterial({ color: terraLevel >= 3 ? '#facc15' : '#18181b', metalness: 0.8, roughness: 0.3 })
     );
     zipper.position.set(0, 1.28, 0.142);
     group.add(zipper);
 
-    const collarRing = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.022, 8, 20), suitMat);
+    const collarRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.115, 0.022, 8, 20),
+      terraLevel >= 2 ? goldMat : suitMat
+    );
     collarRing.rotation.x = Math.PI / 2;
     collarRing.position.set(0, 1.475, 0.005);
     group.add(collarRing);
-  }
 
-  // Signature Asymmetric Shoulder-Draped Pleated Cape swept across right shoulder
-  if (!isOppai) {
     attachRealisticCape(group, capeMat, {
       asymmetric: true,
-      width: 0.78,
-      length: 1.14,
+      width: 0.78 + terraLevel * 0.03,
+      length: 1.14 + terraLevel * 0.04,
       addCollarMantle: true,
     });
 
-    // Subtle brass fastener pins under collar folds
     [-0.14, 0.14].forEach(xPos => {
-      const stud = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.024, 16), goldMat);
+      const stud = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.026, 16), goldMat);
       stud.rotation.x = Math.PI / 2 - 0.3;
       stud.position.set(xPos, 1.465, 0.08);
       group.add(stud);
     });
   }
 
-  // Only show held firearm if equipping an actual ranged/blade weapon (keep clean clenched gauntlets for punch)
   if (weapon.type !== 'fist' && weapon.type !== 'kryptonian_strike') {
     const weaponMesh = createWeaponMesh(weapon);
     weaponMesh.position.set(-0.22, -0.22, 0.16);
@@ -1169,18 +1188,72 @@ export function createSaitamaMesh(skin: OperatorSkin, weapon: WeaponData): THREE
     body.rightArmGroup.add(weaponMesh);
   }
 
-  // Golden Aura ring for Serious Mode
-  if (isSerious) {
-    const auraMat = new THREE.MeshBasicMaterial({
-      color: '#facc15',
-      transparent: true,
-      opacity: 0.28,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const aura = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.78, 1.82, 16, 1, true), auraMat);
-    aura.position.y = 0.98;
-    group.add(aura);
+  // Aura, Celestial Terra Halo, Orbiting Nova Spheres & Gauntlet Punch Glows
+  // (Legacy static aura cylinder replaced by dynamic 5-second flowing anime aura on transform/power-up.)
+  if (isSerious || terraLevel > 0) {
+    const auraColor = terraLevel > 0 ? terraAuraColors[terraLevel] : '#facc15';
+
+    if (terraLevel >= 1) {
+      // Glowing fist aura shells attached cleanly to articulated arms
+      const fistGlowGeo = new THREE.SphereGeometry(0.085 + terraLevel * 0.01, 12, 10);
+      const fistGlowMat = new THREE.MeshBasicMaterial({
+        color: auraColor,
+        transparent: true,
+        opacity: 0.42 + terraLevel * 0.06,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const leftFistGlow = new THREE.Mesh(fistGlowGeo, fistGlowMat);
+      leftFistGlow.position.set(0.02, -0.58, 0.11);
+      body.leftArmGroup.add(leftFistGlow);
+
+      const rightFistGlow = new THREE.Mesh(fistGlowGeo, fistGlowMat);
+      rightFistGlow.position.set(-0.02, -0.58, 0.11);
+      body.rightArmGroup.add(rightFistGlow);
+
+      group.userData.leftFistGlow = leftFistGlow;
+      group.userData.rightFistGlow = rightFistGlow;
+
+      // Floating Solar / Nova Back Halo (Terra 2+)
+      if (terraLevel >= 2) {
+        const haloRing = new THREE.Mesh(
+          new THREE.TorusGeometry(0.32 + terraLevel * 0.04, 0.022, 8, 28),
+          new THREE.MeshBasicMaterial({
+            color: terraLevel === 5 ? '#ffffff' : auraColor,
+            transparent: true,
+            opacity: 0.85,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
+        );
+        haloRing.position.set(0, 1.48, -0.26);
+        group.add(haloRing);
+        group.userData.terraHalo = haloRing;
+      }
+
+      // Orbiting Terra / Nova Spheres (Terra 3–5)
+      if (terraLevel >= 3) {
+        const orbitGroup = new THREE.Group();
+        orbitGroup.position.set(0, 1.15, 0);
+        const orbCount = terraLevel === 5 ? 6 : terraLevel === 4 ? 4 : 3;
+        const orbMat = new THREE.MeshBasicMaterial({
+          color: terraLevel === 5 ? '#fef08a' : auraColor,
+          transparent: true,
+          opacity: 0.9,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        for (let i = 0; i < orbCount; i++) {
+          const ang = (i / orbCount) * Math.PI * 2;
+          const orb = new THREE.Mesh(new THREE.SphereGeometry(terraLevel === 5 ? 0.085 : 0.065, 10, 10), orbMat);
+          const orbitRad = 0.65 + (terraLevel - 3) * 0.08;
+          orb.position.set(Math.cos(ang) * orbitRad, Math.sin(ang * 2) * 0.16, Math.sin(ang) * orbitRad);
+          orbitGroup.add(orb);
+        }
+        group.add(orbitGroup);
+        group.userData.terraOrbitGroup = orbitGroup;
+      }
+    }
   }
 
   addHeroGroundShadow(group, 1.15);
@@ -1493,35 +1566,21 @@ export function createGokuMesh(skin: OperatorSkin, weapon: WeaponData): THREE.Gr
   weaponMesh.rotation.set(0, -0.05, 0);
   group.add(weaponMesh);
 
-  // 7. Dynamic Ki Transformation Aura (For Forms 2 through 8)
-  if (isTransformed) {
-    const auraColorHex = skin.auraColor || '#facc15';
-    const auraMat = new THREE.MeshBasicMaterial({
-      color: auraColorHex,
+  // 7. Dynamic Ki Transformation Aura handled by FlowingAuraSystem (5-second organic energy surge on transform/power-up).
+  // Bio-electricity subtle accents only for SSJ2/SSJ3 idle distinction
+  if (isTransformed && (skin.camoPattern === 'goku_ssj2' || isSSJ3)) {
+    const sparkMat = new THREE.MeshBasicMaterial({
+      color: '#67e8f9',
       transparent: true,
-      opacity: skin.camoPattern === 'goku_mui' ? 0.45 : 0.35,
-      side: THREE.DoubleSide,
+      opacity: 0.45,
       blending: THREE.AdditiveBlending,
+      depthWrite: false,
     });
-
-    const auraCylinder = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.95, 2.1, 16, 1, true), auraMat);
-    auraCylinder.position.y = 1.05;
-    group.add(auraCylinder);
-
-    // Bio-electricity rings for SSJ2 and SSJ3
-    if (skin.camoPattern === 'goku_ssj2' || isSSJ3) {
-      const sparkMat = new THREE.MeshBasicMaterial({
-        color: '#67e8f9',
-        transparent: true,
-        opacity: 0.8,
-        blending: THREE.AdditiveBlending
-      });
-      for (let i = 0; i < 3; i++) {
-        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.65 + i * 0.1, 0.02, 6, 12), sparkMat);
-        ring.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, 0);
-        ring.position.y = 0.8 + i * 0.4;
-        group.add(ring);
-      }
+    for (let i = 0; i < 2; i++) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.62 + i * 0.12, 0.012, 6, 16), sparkMat);
+      ring.rotation.set(Math.PI * 0.38 + i * 0.4, i * 1.1, 0);
+      ring.position.y = 0.95 + i * 0.35;
+      group.add(ring);
     }
   }
 
@@ -2273,19 +2332,6 @@ export function createMaxwellMesh(skin: OperatorSkin, weapon: WeaponData): THREE
   group.add(elementalOrbitGroup);
   group.userData.elementalOrbitGroup = elementalOrbitGroup;
 
-  const auraMat = new THREE.MeshBasicMaterial({
-    color: auraHex,
-    transparent: true,
-    opacity: skin.camoPattern !== 'maxwell_archmage' ? 0.24 : 0.12,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const elementalAura = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.68, 1.78, 16, 1, true), auraMat);
-  elementalAura.position.y = 0.94;
-  group.add(elementalAura);
-  group.userData.elementalAura = elementalAura;
-
   // 6. Legs & Gold-Trimmed Boots
   [-0.11, 0.11].forEach(xPos => {
     const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.078, 0.44, 12), trouserMat);
@@ -2343,7 +2389,6 @@ export function createMaxwellMesh(skin: OperatorSkin, weapon: WeaponData): THREE
     capeMat,
     runeGlowMat,
     gloveMat,
-    auraMat,
   };
 
   // Held Arcane Weapon / Scepter / Spell Focus
@@ -4135,7 +4180,32 @@ export function createMuzanMesh(skin: OperatorSkin, weapon: WeaponData): THREE.G
 export function createOperatorMesh(skin: OperatorSkin, weapon: WeaponData): THREE.Group {
   const pat = skin.camoPattern || '';
   if (pat.startsWith('saitama')) {
-    return createSaitamaMesh(skin, weapon);
+    const saitamaGroup = createSaitamaMeshV2(skin, weapon);
+    if (weapon.type !== 'fist' && weapon.type !== 'kryptonian_strike') {
+      const rightArm = saitamaGroup.userData.rightArmGroup as THREE.Group | undefined;
+      if (rightArm) {
+        const wepMesh = createWeaponMesh(weapon);
+        wepMesh.position.set(-0.02, -0.58, 0.14);
+        wepMesh.scale.setScalar(0.86);
+        rightArm.add(wepMesh);
+      }
+    }
+    addHeroGroundShadow(saitamaGroup, 1.12);
+    return saitamaGroup;
+  }
+
+  if (pat.startsWith('itadori_') || pat.startsWith('yuji_')) {
+    const yujiGroup = createYujiMesh(skin, weapon);
+    if (yujiGroup.userData.wantsWeaponAttachment && weapon.type !== 'fist' && weapon.type !== 'kryptonian_strike') {
+      const rightArm = yujiGroup.userData.rightArmGroup as THREE.Group | undefined;
+      if (rightArm) {
+        const wepMesh = createWeaponMesh(weapon);
+        wepMesh.position.set(-0.02, -0.52, 0.14);
+        wepMesh.scale.setScalar(0.84);
+        rightArm.add(wepMesh);
+      }
+    }
+    return yujiGroup;
   }
 
   let built: THREE.Group | null = null;
@@ -4225,6 +4295,7 @@ export function createOperatorMesh(skin: OperatorSkin, weapon: WeaponData): THRE
       asymmetricCape,
       skipNeckEars,
       skipGeometrySculpt,
+      skin,
     });
     return built;
   }

@@ -1,4 +1,4 @@
-import { CustomHudLayout } from '../types/game';
+import { CustomHudLayout, OperatorData, OperatorSkin } from '../types/game';
 
 export type ControlActionType =
   | 'fire_hold'
@@ -275,6 +275,13 @@ export interface OperatorControlProfile {
   skillButtons?: OperatorSkillButtonSpec[];
   extraUtilityLabel?: string;
   extraUtilityAction?: ControlActionType;
+  themeSecondary?: string;
+  powerUpGradientCss?: string;
+  primaryAccentHex?: string;
+  primaryBgCss?: string;
+  wheelRingHex?: string;
+  wheelGlowHex?: string;
+  activeFormLabel?: string;
 }
 
 export const DEFAULT_HUD_LAYOUT: CustomHudLayout = {
@@ -336,9 +343,8 @@ const SAITAMA_CONTROLS: OperatorControlProfile = {
   skillButtons: [
     { label: 'BARRAGE', action: 'consecutive', icon: 'fist', keyHint: 'F', borderClass: 'border-amber-400/75', bgClass: 'bg-amber-950/80', textColor: 'text-amber-200' },
     { label: 'SERIOUS', action: 'serious_punch', icon: 'slam', keyHint: 'Q', borderClass: 'border-red-400/80', bgClass: 'bg-red-950/80', textColor: 'text-red-200' },
+    { label: 'FART FLY', action: 'flight_toggle', icon: 'flight', keyHint: 'X', borderClass: 'border-cyan-400/80', bgClass: 'bg-cyan-950/80', textColor: 'text-cyan-200' },
   ],
-  extraUtilityLabel: 'BARRAGE',
-  extraUtilityAction: 'consecutive',
 };
 
 const GOKU_CONTROLS: OperatorControlProfile = {
@@ -1574,11 +1580,8 @@ function makeHeroControls(cfg: {
     skillButtons: [
       { label: cfg.eSkill.label, action: cfg.eSkill.action, icon: cfg.eSkill.icon, keyHint: 'E', borderClass: cfg.colorA, bgClass: 'bg-zinc-950/85', textColor: 'text-zinc-100' },
       { label: cfg.fSkill.label, action: cfg.fSkill.action, icon: cfg.fSkill.icon, keyHint: 'F', borderClass: cfg.colorB, bgClass: 'bg-zinc-950/85', textColor: 'text-zinc-100' },
-      { label: 'TRANSFORM', action: 'transform_form', icon: 'transform', keyHint: 'T', borderClass: 'border-amber-300/85', bgClass: 'bg-amber-950/85', textColor: 'text-amber-200' },
       { label: cfg.qSkill.label, action: cfg.qSkill.action, icon: cfg.qSkill.icon, keyHint: 'Q', borderClass: cfg.colorQ, bgClass: 'bg-red-950/85', textColor: 'text-white' },
     ],
-    extraUtilityLabel: 'TRANSFORM',
-    extraUtilityAction: 'transform_form',
   };
 }
 
@@ -1969,6 +1972,560 @@ const OPERATOR_CONTROL_MAP: Record<string, OperatorControlProfile> = {
   reaper_apex: REAPER_CONTROLS,
 };
 
+const DEFAULT_KEY_HINTS: Partial<Record<ControlActionType, string>> = {
+  flight_toggle: 'X',
+  ads_toggle: 'ADS',
+  reload: 'R',
+  cloak_dash: 'F',
+  sonar_ping: 'E',
+  overdrive_slam: 'Q',
+  super_dash: 'F',
+  super_breath: 'E',
+  thermal_overload: 'Q',
+  spirit_bomb: 'Q',
+  instant_tp: 'F',
+  kamehameha: 'E',
+  transform_form: 'T',
+};
+
+function normalizeWheelToUniversal(profile: OperatorControlProfile): OperatorControlProfile {
+  const bySlot: Record<OperatorWheelButtonSpec['slot'], OperatorWheelButtonSpec> = {
+    topLeft: profile.buttons[0],
+    topRight: profile.buttons[1],
+    bottomLeft: profile.buttons[2],
+    bottomRight: profile.buttons[3],
+  };
+  for (const b of profile.buttons) {
+    bySlot[b.slot] = b;
+  }
+
+  const primaryBtn = bySlot.topRight;
+  const skillButtons: OperatorSkillButtonSpec[] = [...(profile.skillButtons || [])];
+  const existingActions = new Set<ControlActionType>(skillButtons.map(s => s.action));
+  existingActions.add('jump');
+  existingActions.add('kick');
+  existingActions.add('slide');
+  existingActions.add(primaryBtn.action);
+  if (profile.extraUtilityAction) {
+    existingActions.add(profile.extraUtilityAction);
+  }
+
+  // Relocate any displaced non-universal wheel utility buttons into the center skill dock so zero abilities are lost
+  for (const slot of ['topLeft', 'bottomLeft', 'bottomRight'] as const) {
+    const displaced = bySlot[slot];
+    if (!displaced || existingActions.has(displaced.action)) continue;
+    existingActions.add(displaced.action);
+    skillButtons.push({
+      label: displaced.label,
+      action: displaced.action,
+      icon: displaced.icon,
+      keyHint: DEFAULT_KEY_HINTS[displaced.action],
+      borderClass: displaced.accentBorder || 'border-white/50',
+      bgClass: 'bg-zinc-900/85',
+      textColor: displaced.textColor || 'text-zinc-100',
+    });
+  }
+
+  const universalTopLeft: OperatorWheelButtonSpec = {
+    slot: 'topLeft',
+    label: 'JUMP',
+    action: 'jump',
+    icon: 'jump',
+    accentBorder: 'border-white/65',
+    accentBg: 'bg-zinc-900/75',
+    textColor: 'text-white',
+  };
+
+  const universalTopRight: OperatorWheelButtonSpec = {
+    ...primaryBtn,
+    slot: 'topRight',
+    isPrimary: true,
+  };
+
+  const universalBottomLeft: OperatorWheelButtonSpec = {
+    slot: 'bottomLeft',
+    label: 'KICK',
+    action: 'kick',
+    icon: 'kick',
+    accentBorder: 'border-white/65',
+    accentBg: 'bg-zinc-900/75',
+    textColor: 'text-white',
+  };
+
+  const universalBottomRight: OperatorWheelButtonSpec = {
+    slot: 'bottomRight',
+    label: 'SLIDE',
+    action: 'slide',
+    icon: 'slide',
+    accentBorder: 'border-white/65',
+    accentBg: 'bg-zinc-900/75',
+    textColor: 'text-white',
+  };
+
+  return {
+    ...profile,
+    buttons: [universalTopLeft, universalTopRight, universalBottomLeft, universalBottomRight],
+    skillButtons,
+  };
+}
+
+interface FormOverlay {
+  powerUpLabel?: string;
+  powerUpReadyLabel?: string;
+  powerUpBadgeIcon?: OperatorControlProfile['powerUpBadgeIcon'];
+  primaryLabel?: string;
+  primaryIcon?: OperatorWheelButtonSpec['icon'];
+  themeAccent?: string;
+  themeSecondary?: string;
+  wheelRingHex?: string;
+  wheelGlowHex?: string;
+  activeFormLabel?: string;
+}
+
+const SPECIFIC_FORM_OVERRIDES: Record<string, FormOverlay> = {
+  // Saitama forms
+  skin_saitama_classic: {
+    powerUpLabel: 'SERIOUS POWER',
+    powerUpReadyLabel: 'SERIOUS PUNCH',
+    primaryLabel: 'PUNCH',
+    primaryIcon: 'fist',
+    themeAccent: '#facc15',
+    themeSecondary: '#ea580c',
+  },
+  skin_saitama_serious: {
+    powerUpLabel: 'SERIOUS MODE',
+    powerUpReadyLabel: 'SERIOUS PUNCH',
+    primaryLabel: 'SERIOUS',
+    primaryIcon: 'slam',
+    themeAccent: '#ef4444',
+    themeSecondary: '#facc15',
+  },
+  skin_saitama_terra1: {
+    powerUpLabel: 'TERRA I POWER',
+    powerUpReadyLabel: 'SERIOUS CRUSH',
+    primaryLabel: 'TERRA I',
+    primaryIcon: 'fist',
+    themeAccent: '#38bdf8',
+    themeSecondary: '#2563eb',
+  },
+  skin_saitama_terra2: {
+    powerUpLabel: 'TERRA II POWER',
+    powerUpReadyLabel: 'SOLAR PUNCH',
+    primaryLabel: 'TERRA II',
+    primaryIcon: 'sun_flame',
+    themeAccent: '#f97316',
+    themeSecondary: '#dc2626',
+  },
+  skin_saitama_terra3: {
+    powerUpLabel: 'TERRA III POWER',
+    powerUpReadyLabel: 'STAR BREAKER',
+    primaryLabel: 'TERRA III',
+    primaryIcon: 'abyss',
+    themeAccent: '#a855f7',
+    themeSecondary: '#ec4899',
+  },
+  skin_saitama_terra4: {
+    powerUpLabel: 'TERRA IV POWER',
+    powerUpReadyLabel: 'GOD SLAYER',
+    primaryLabel: 'TERRA IV',
+    primaryIcon: 'lightning',
+    themeAccent: '#fde047',
+    themeSecondary: '#f97316',
+  },
+  skin_saitama_terra5: {
+    powerUpLabel: 'TERRA V OMEGA',
+    powerUpReadyLabel: 'OMNI PUNCH',
+    primaryLabel: 'TERRA V',
+    primaryIcon: 'omega',
+    themeAccent: '#f43f5e',
+    themeSecondary: '#fde047',
+  },
+  skin_saitama_oppai: {
+    powerUpLabel: 'CASUAL POWER',
+    powerUpReadyLabel: 'NORMAL PUNCH',
+    primaryLabel: 'PUNCH',
+    primaryIcon: 'fist',
+    themeAccent: '#f59e0b',
+    themeSecondary: '#f8fafc',
+  },
+  skin_saitama_tracksuit: {
+    powerUpLabel: 'TRAINING ARC',
+    powerUpReadyLabel: 'SERIOUS PUNCH',
+    primaryLabel: 'PUNCH',
+    primaryIcon: 'fist',
+    themeAccent: '#22d3ee',
+    themeSecondary: '#facc15',
+  },
+
+  // Yuji Itadori transformation-matched outfits
+  skin_itadori_uniform: {
+    powerUpLabel: 'CURSED SPARK',
+    powerUpReadyLabel: 'BLACK FLASH!',
+    powerUpBadgeIcon: 'fist',
+    primaryLabel: 'DIVERGENT',
+    primaryIcon: 'fist',
+    themeAccent: '#38bdf8',
+    themeSecondary: '#f43f5e',
+  },
+  skin_itadori_sukuna: {
+    powerUpLabel: 'KING OF CURSES',
+    powerUpReadyLabel: 'MALEVOLENT!',
+    powerUpBadgeIcon: 'crimson_eye',
+    primaryLabel: 'DISMANTLE',
+    primaryIcon: 'crimson_eye',
+    themeAccent: '#ef4444',
+    themeSecondary: '#450a0a',
+  },
+  skin_itadori_blackflash: {
+    powerUpLabel: 'BLACK FLASH 2.5X',
+    powerUpReadyLabel: 'CURSED ZONE!',
+    powerUpBadgeIcon: 'bolt',
+    primaryLabel: 'BLK FLASH',
+    primaryIcon: 'bolt',
+    themeAccent: '#f43f5e',
+    themeSecondary: '#fde047',
+  },
+
+  // Son Goku forms
+  skin_goku_base: {
+    powerUpLabel: 'KI ENERGY',
+    powerUpReadyLabel: 'KAMEHAMEHA!',
+    primaryLabel: 'KAMEHA',
+    primaryIcon: 'kamehameha',
+    themeAccent: '#38bdf8',
+    themeSecondary: '#f97316',
+  },
+  skin_goku_ssj1: {
+    powerUpLabel: 'SUPER SAIYAN',
+    powerUpReadyLabel: 'SUPER KAMEHA!',
+    primaryLabel: 'SSJ BLAST',
+    primaryIcon: 'lightning',
+    themeAccent: '#facc15',
+    themeSecondary: '#f59e0b',
+  },
+  skin_goku_ssj2: {
+    powerUpLabel: 'SUPER SAIYAN 2',
+    powerUpReadyLabel: 'THUNDER KAMEHA!',
+    primaryLabel: 'SSJ2 BOLT',
+    primaryIcon: 'bolt',
+    themeAccent: '#fde047',
+    themeSecondary: '#38bdf8',
+  },
+  skin_goku_ssj3: {
+    powerUpLabel: 'SUPER SAIYAN 3',
+    powerUpReadyLabel: 'DRAGON FIST!',
+    primaryLabel: 'SSJ3 FIST',
+    primaryIcon: 'sun_flame',
+    themeAccent: '#fbbf24',
+    themeSecondary: '#ea580c',
+  },
+  skin_goku_ssg: {
+    powerUpLabel: 'SUPER SAIYAN GOD',
+    powerUpReadyLabel: 'GOD KAMEHA!',
+    primaryLabel: 'GOD FLAME',
+    primaryIcon: 'sun_flame',
+    themeAccent: '#ef4444',
+    themeSecondary: '#fb7185',
+  },
+  skin_goku_ssb: {
+    powerUpLabel: 'SSJ BLUE',
+    powerUpReadyLabel: 'GOD KAMEHA!',
+    primaryLabel: 'BLUE KI',
+    primaryIcon: 'kamehameha',
+    themeAccent: '#0ea5e9',
+    themeSecondary: '#22d3ee',
+  },
+  skin_goku_ui_sign: {
+    powerUpLabel: 'ULTRA INSTINCT',
+    powerUpReadyLabel: 'GODLY DISPLAY!',
+    primaryLabel: 'UI STRIKE',
+    primaryIcon: 'abyss',
+    themeAccent: '#818cf8',
+    themeSecondary: '#e2e8f0',
+  },
+  skin_goku_mui: {
+    powerUpLabel: 'MASTERED UI',
+    powerUpReadyLabel: 'SILVER KAMEHA!',
+    primaryLabel: 'MUI SURGE',
+    primaryIcon: 'infinity',
+    themeAccent: '#f8fafc',
+    themeSecondary: '#60a5fa',
+  },
+
+  // Jais Absolutely — all 15 power transformation skins
+  skin_jais_omni_flight: {
+    powerUpLabel: 'FORM 1 · FLIGHT',
+    powerUpReadyLabel: 'OMNI FLIGHT!',
+    powerUpBadgeIcon: 'wing',
+    primaryLabel: 'SKY BOLT',
+    primaryIcon: 'flight',
+    themeAccent: '#38bdf8',
+    themeSecondary: '#0284c7',
+  },
+  skin_jais_time_freeze: {
+    powerUpLabel: 'FORM 2 · CHRONOS',
+    powerUpReadyLabel: 'TIME FREEZE!',
+    powerUpBadgeIcon: 'omega',
+    primaryLabel: 'CHRONO HIT',
+    primaryIcon: 'stasis',
+    themeAccent: '#a855f7',
+    themeSecondary: '#facc15',
+  },
+  skin_jais_singularity: {
+    powerUpLabel: 'FORM 3 · GRAVITY',
+    powerUpReadyLabel: 'SINGULARITY!',
+    powerUpBadgeIcon: 'abyss',
+    primaryLabel: 'VOID PULL',
+    primaryIcon: 'blackhole',
+    themeAccent: '#d946ef',
+    themeSecondary: '#581c87',
+  },
+  skin_jais_meteor_rain: {
+    powerUpLabel: 'FORM 4 · METEOR',
+    powerUpReadyLabel: 'METEOR RAIN!',
+    powerUpBadgeIcon: 'sun_flame',
+    primaryLabel: 'STARFALL',
+    primaryIcon: 'meteor',
+    themeAccent: '#f97316',
+    themeSecondary: '#dc2626',
+  },
+  skin_jais_divine_overdrive: {
+    powerUpLabel: 'FORM 5 · 4X GOD',
+    powerUpReadyLabel: 'OVERDRIVE!',
+    powerUpBadgeIcon: 'crown',
+    primaryLabel: 'DIVINE',
+    primaryIcon: 'omega',
+    themeAccent: '#facc15',
+    themeSecondary: '#f8fafc',
+  },
+  skin_jais_mirror_cloak: {
+    powerUpLabel: 'FORM 6 · MIRROR',
+    powerUpReadyLabel: 'MIRROR CLOAK!',
+    powerUpBadgeIcon: 'shield',
+    primaryLabel: 'PRISM RAY',
+    primaryIcon: 'barrier',
+    themeAccent: '#10b981',
+    themeSecondary: '#6ee7b7',
+  },
+  skin_jais_tachyon_step: {
+    powerUpLabel: 'FORM 7 · TACHYON',
+    powerUpReadyLabel: 'FLASH STEP!',
+    powerUpBadgeIcon: 'bolt',
+    primaryLabel: 'TACHYON',
+    primaryIcon: 'sonic_dash',
+    themeAccent: '#38bdf8',
+    themeSecondary: '#f8fafc',
+  },
+  skin_jais_solar_nova: {
+    powerUpLabel: 'FORM 8 · SUPERNOVA',
+    powerUpReadyLabel: 'SOLAR NOVA!',
+    powerUpBadgeIcon: 'solar',
+    primaryLabel: 'SUN NOVA',
+    primaryIcon: 'sun_flame',
+    themeAccent: '#fde047',
+    themeSecondary: '#f59e0b',
+  },
+  skin_jais_zero_blizzard: {
+    powerUpLabel: 'FORM 9 · ZERO ICE',
+    powerUpReadyLabel: 'BLIZZARD!',
+    powerUpBadgeIcon: 'ring',
+    primaryLabel: 'ZERO ICE',
+    primaryIcon: 'snowflake',
+    themeAccent: '#67e8f9',
+    themeSecondary: '#0284c7',
+  },
+  skin_jais_hellfire: {
+    powerUpLabel: 'FORM 10 · HELLFIRE',
+    powerUpReadyLabel: 'JUDGMENT!',
+    powerUpBadgeIcon: 'sun_flame',
+    primaryLabel: 'HELLFIRE',
+    primaryIcon: 'sun_flame',
+    themeAccent: '#ef4444',
+    themeSecondary: '#991b1b',
+  },
+  skin_jais_thunder_chain: {
+    powerUpLabel: 'FORM 11 · THUNDER',
+    powerUpReadyLabel: 'THUNDER GOD!',
+    powerUpBadgeIcon: 'lightning',
+    primaryLabel: 'CHAIN BOLT',
+    primaryIcon: 'lightning',
+    themeAccent: '#3b82f6',
+    themeSecondary: '#93c5fd',
+  },
+  skin_jais_soul_drain: {
+    powerUpLabel: 'FORM 12 · ECLIPSE',
+    powerUpReadyLabel: 'SOUL DRAIN!',
+    powerUpBadgeIcon: 'crimson_eye',
+    primaryLabel: 'ECLIPSE',
+    primaryIcon: 'vortex',
+    themeAccent: '#f43f5e',
+    themeSecondary: '#881337',
+  },
+  skin_jais_reality_slash: {
+    powerUpLabel: 'FORM 13 · RIFT',
+    powerUpReadyLabel: 'REALITY CUT!',
+    powerUpBadgeIcon: 'katana',
+    primaryLabel: 'RIFT SLASH',
+    primaryIcon: 'blade',
+    themeAccent: '#6366f1',
+    themeSecondary: '#e0e7ff',
+  },
+  skin_jais_sovereign_roar: {
+    powerUpLabel: 'FORM 14 · SOVEREIGN',
+    powerUpReadyLabel: 'ROAR!',
+    powerUpBadgeIcon: 'crown',
+    primaryLabel: 'SOVEREIGN',
+    primaryIcon: 'crown',
+    themeAccent: '#fbbf24',
+    themeSecondary: '#b45309',
+  },
+  skin_jais_omega_apocalypse: {
+    powerUpLabel: 'FORM 15 · OMEGA',
+    powerUpReadyLabel: 'APOCALYPSE!',
+    powerUpBadgeIcon: 'omega',
+    primaryLabel: 'OMEGA',
+    primaryIcon: 'omega',
+    themeAccent: '#c084fc',
+    themeSecondary: '#fde047',
+  },
+};
+
+const MAXWELL_ELEMENT_OVERLAYS: Record<string, FormOverlay> = {
+  arcane: {
+    powerUpLabel: 'ARCANE MANA',
+    powerUpReadyLabel: 'ARCANE NOVA!',
+    primaryLabel: 'ARCANE',
+    primaryIcon: 'sigil',
+    themeAccent: '#c084fc',
+    themeSecondary: '#6366f1',
+  },
+  fire: {
+    powerUpLabel: 'PYRO MANA',
+    powerUpReadyLabel: 'INFERNO NOVA!',
+    primaryLabel: 'PYRO CAST',
+    primaryIcon: 'sun_flame',
+    themeAccent: '#fb923c',
+    themeSecondary: '#dc2626',
+  },
+  lightning: {
+    powerUpLabel: 'STORM MANA',
+    powerUpReadyLabel: 'TEMPEST NOVA!',
+    primaryLabel: 'VOLT CAST',
+    primaryIcon: 'lightning',
+    themeAccent: '#38bdf8',
+    themeSecondary: '#facc15',
+  },
+  frost: {
+    powerUpLabel: 'FROST MANA',
+    powerUpReadyLabel: 'GLACIAL NOVA!',
+    primaryLabel: 'ICE CAST',
+    primaryIcon: 'snowflake',
+    themeAccent: '#67e8f9',
+    themeSecondary: '#0284c7',
+  },
+  void: {
+    powerUpLabel: 'VOID MANA',
+    powerUpReadyLabel: 'VOID NOVA!',
+    primaryLabel: 'VOID CAST',
+    primaryIcon: 'blackhole',
+    themeAccent: '#f43f5e',
+    themeSecondary: '#581c87',
+  },
+};
+
+function sanitizeHex(color: string | undefined, fallback: string): string {
+  if (!color || typeof color !== 'string') return fallback;
+  const trimmed = color.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed) || /^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return fallback;
+}
+
+function buildFormShortName(skin: OperatorSkin | undefined, fallback: string): string {
+  if (!skin) return fallback;
+  const raw = (skin.multiplier || skin.name || fallback).toUpperCase().trim();
+  return raw.length > 18 ? raw.slice(0, 18).trim() : raw;
+}
+
 export function getControlProfileForOperator(operatorId: string): OperatorControlProfile {
-  return OPERATOR_CONTROL_MAP[operatorId] || VANGUARD_CONTROLS;
+  return normalizeWheelToUniversal(OPERATOR_CONTROL_MAP[operatorId] || VANGUARD_CONTROLS);
+}
+
+export function resolveControlProfileForForm(
+  operator: OperatorData,
+  activeSkinId?: string,
+  magicElement?: string
+): OperatorControlProfile {
+  const base = getControlProfileForOperator(operator.id);
+  const skin =
+    operator.skins.find(s => s.id === activeSkinId) ||
+    operator.skins.find(s => s.id === operator.selectedSkinId) ||
+    operator.skins[0];
+  const isBaseSkin = !skin || skin.id === operator.skins[0]?.id;
+
+  const specific = skin ? SPECIFIC_FORM_OVERRIDES[skin.id] : undefined;
+  const elementOverlay =
+    operator.id === 'maxwell_shodron' && magicElement
+      ? MAXWELL_ELEMENT_OVERLAYS[magicElement]
+      : undefined;
+
+  const accentHex = sanitizeHex(
+    elementOverlay?.themeAccent ||
+      specific?.themeAccent ||
+      (!isBaseSkin ? skin?.auraColor || skin?.visorColor : undefined) ||
+      base.themeAccent,
+    base.themeAccent
+  );
+
+  const secondaryHex = sanitizeHex(
+    elementOverlay?.themeSecondary ||
+      specific?.themeSecondary ||
+      (!isBaseSkin ? skin?.visorColor || skin?.primaryColor : undefined) ||
+      accentHex,
+    accentHex
+  );
+
+  const powerUpLabel =
+    elementOverlay?.powerUpLabel ||
+    specific?.powerUpLabel ||
+    (!isBaseSkin && skin
+      ? buildFormShortName(skin, base.powerUpLabel)
+      : base.powerUpLabel);
+
+  const powerUpReadyLabel =
+    elementOverlay?.powerUpReadyLabel ||
+    specific?.powerUpReadyLabel ||
+    base.powerUpReadyLabel;
+
+  const powerUpBadgeIcon =
+    elementOverlay?.powerUpBadgeIcon ||
+    specific?.powerUpBadgeIcon ||
+    base.powerUpBadgeIcon;
+
+  const primaryBtn = base.buttons[1];
+  const updatedPrimary: OperatorWheelButtonSpec = {
+    ...primaryBtn,
+    label: elementOverlay?.primaryLabel || specific?.primaryLabel || primaryBtn.label,
+    icon: elementOverlay?.primaryIcon || specific?.primaryIcon || primaryBtn.icon,
+  };
+
+  const powerUpGradientCss = `linear-gradient(90deg, ${secondaryHex} 0%, ${accentHex} 55%, #ffffff 135%)`;
+  const primaryBgCss = `linear-gradient(180deg, ${accentHex}cc 0%, ${secondaryHex}88 55%, rgba(9,9,11,0.94) 100%)`;
+
+  return normalizeWheelToUniversal({
+    ...base,
+    themeAccent: accentHex,
+    themeSecondary: secondaryHex,
+    powerUpLabel,
+    powerUpReadyLabel,
+    powerUpBadgeIcon,
+    powerUpGradientCss,
+    primaryAccentHex: accentHex,
+    primaryBgCss,
+    wheelRingHex: `${accentHex}b3`,
+    wheelGlowHex: `${accentHex}59`,
+    activeFormLabel: skin?.name || '',
+    buttons: [base.buttons[0], updatedPrimary, base.buttons[2], base.buttons[3]],
+  });
 }

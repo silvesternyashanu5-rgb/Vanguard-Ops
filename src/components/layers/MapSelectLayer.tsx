@@ -102,6 +102,8 @@ export const MapSelectLayer: React.FC<MapSelectLayerProps> = ({
                 ? 'radial-gradient(circle at 50% 20%, #38bdf8 0%, #0c4a6e 85%)'
                 : mapItem.theme === 'planet_namek'
                 ? 'radial-gradient(circle at 50% 20%, #10b981 0%, #064e3b 85%)'
+                : mapItem.theme === 'the_moon'
+                ? 'radial-gradient(circle at 50% 20%, #cbd5e1 0%, #050811 85%)'
                 : 'radial-gradient(circle at 50% 20%, #2563eb 0%, #05070a 85%)';
 
             return (
@@ -122,8 +124,15 @@ export const MapSelectLayer: React.FC<MapSelectLayerProps> = ({
                     backgroundImage: bannerGradient,
                   }}
                 >
-                  <div className="absolute top-2 left-2.5 px-1.5 py-0.5 rounded bg-black/75 backdrop-blur-sm border border-zinc-700 text-[9px] lg:text-[10px] font-mono-tactical text-amber-400 font-bold">
-                    {mapItem.codename}
+                  <div className="absolute top-2 left-2.5 flex items-center space-x-1.5">
+                    <div className="px-1.5 py-0.5 rounded bg-black/75 backdrop-blur-sm border border-zinc-700 text-[9px] lg:text-[10px] font-mono-tactical text-amber-400 font-bold">
+                      {mapItem.codename}
+                    </div>
+                    {mapItem.theme === 'the_moon' && (
+                      <div className="px-1.5 py-0.5 rounded bg-slate-900/90 backdrop-blur-sm border border-cyan-400/60 text-[9px] lg:text-[10px] font-mono-tactical text-cyan-300 font-black">
+                        0.38G LUNAR
+                      </div>
+                    )}
                   </div>
 
                   {isSelected && (

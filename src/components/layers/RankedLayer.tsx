@@ -6,6 +6,9 @@ import { multiplayerClient } from '../../services/multiplayerClient';
 
 interface RankedLayerProps {
   playerOperator: OperatorData;
+  playerUid: string;
+  playerDisplayName: string;
+  playerLevel: number;
   activeMap: ArenaMap;
   onStartRanked1v1: (opponent: RankedPlayerEntry) => void;
   onPrepRanked1v1: (opponent: RankedPlayerEntry) => void;
@@ -14,6 +17,9 @@ interface RankedLayerProps {
 
 export const RankedLayer: React.FC<RankedLayerProps> = ({
   playerOperator,
+  playerUid,
+  playerDisplayName,
+  playerLevel,
   activeMap,
   onStartRanked1v1,
   onPrepRanked1v1,
@@ -21,6 +27,8 @@ export const RankedLayer: React.FC<RankedLayerProps> = ({
 }) => {
   const [leaderboard, setLeaderboard] = useState<RankedPlayerEntry[]>([]);
   const [selectedRival, setSelectedRival] = useState<RankedPlayerEntry | null>(null);
+
+  const resolvedPlayerName = playerDisplayName.trim() || playerOperator.name;
 
   useEffect(() => {
     const unsub = multiplayerClient.subscribeLeaderboard(entries => {
@@ -35,9 +43,9 @@ export const RankedLayer: React.FC<RankedLayerProps> = ({
       });
     });
 
-    multiplayerClient.fetchLeaderboard();
+    multiplayerClient.fetchLeaderboard(playerUid, resolvedPlayerName, playerLevel);
     return () => unsub();
-  }, []);
+  }, [playerUid, resolvedPlayerName, playerLevel]);
 
   const playerEntry = leaderboard.find(e => e.isPlayer);
   const playerRankNum = leaderboard.findIndex(e => e.isPlayer) + 1;
@@ -48,6 +56,7 @@ export const RankedLayer: React.FC<RankedLayerProps> = ({
     if (tier === 'MASTER') return 'text-purple-300 border-purple-400/50 bg-purple-500/15';
     if (tier === 'DIAMOND') return 'text-cyan-300 border-cyan-400/50 bg-cyan-500/15';
     if (tier === 'PLATINUM') return 'text-emerald-300 border-emerald-400/50 bg-emerald-500/15';
+    if (tier === 'UNRANKED') return 'text-zinc-400 border-zinc-700 bg-zinc-900/80';
     return 'text-zinc-300 border-zinc-600 bg-zinc-800/70';
   };
 
@@ -144,18 +153,16 @@ export const RankedLayer: React.FC<RankedLayerProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center space-x-1.5">
                         <span className="font-heading font-bold text-xs lg:text-sm text-white uppercase truncate">
-                          {entry.isPlayer ? `${playerOperator.name} (YOU)` : entry.name}
+                          {entry.isPlayer ? resolvedPlayerName : entry.name}
                         </span>
                         {entry.isPlayer && (
-                          <span className="text-[9px] font-mono-tactical font-black text-amber-400">
+                          <span className="text-[9px] font-mono-tactical font-black text-amber-400 shrink-0">
                             YOU
                           </span>
                         )}
                       </div>
-                      <div className="text-[10px] font-mono-tactical text-zinc-400 flex items-center space-x-1.5">
-                        <span>LV.{entry.level}</span>
-                        <span>·</span>
-                        <span className="uppercase">{entry.operatorId.replace('_', ' ')}</span>
+                      <div className="text-[10px] font-mono-tactical text-zinc-400 flex items-center space-x-1.5 tabular-nums">
+                        <span>LV.{entry.isPlayer ? playerLevel : entry.level}</span>
                         <span>·</span>
                         <span>{entry.wins}W-{entry.losses}L</span>
                         <span className="hidden sm:inline">· K/D {entry.kd.toFixed(2)}</span>
@@ -165,7 +172,7 @@ export const RankedLayer: React.FC<RankedLayerProps> = ({
 
                   <div className="flex items-center space-x-2 shrink-0">
                     <div className="text-right">
-                      <div className="text-xs lg:text-sm font-mono-tactical font-black text-amber-400">
+                      <div className="text-xs lg:text-sm font-mono-tactical font-black text-amber-400 tabular-nums">
                         {entry.rp} RP
                       </div>
                       <div className={`text-[9px] font-mono-tactical px-1.5 py-0.2 rounded border uppercase ${getTierBadgeColor(entry.rankTier)}`}>
@@ -194,7 +201,7 @@ export const RankedLayer: React.FC<RankedLayerProps> = ({
             </div>
 
             <p className="text-[11px] text-zinc-400 font-sans leading-snug">
-              Ranked Match pits you in a strict 1v1 duel (only 2 players). Defeat higher-ranked opponents to gain +35 RP and climb from the bottom to #1.
+              Ranked Match pits you in a strict 1v1 duel (only 2 players). New players start at 0 RP — win duels to earn +35 RP and climb to #1.
             </p>
 
             {/* Matchup Card */}
@@ -205,10 +212,10 @@ export const RankedLayer: React.FC<RankedLayerProps> = ({
                   PLAYER 1 (YOU)
                 </span>
                 <div className="font-heading font-black text-xs lg:text-sm text-white uppercase truncate">
-                  {playerOperator.name}
+                  {resolvedPlayerName}
                 </div>
-                <div className="text-[10px] font-mono-tactical text-zinc-300">
-                  #{playerRankNum || '-'} · {playerEntry?.rp ?? 2450} RP
+                <div className="text-[10px] font-mono-tactical text-zinc-300 tabular-nums">
+                  #{playerRankNum || '-'} · {playerEntry?.rp ?? 0} RP
                 </div>
               </div>
 

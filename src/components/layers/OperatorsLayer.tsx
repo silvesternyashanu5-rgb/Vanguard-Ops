@@ -8,7 +8,12 @@ interface OperatorsLayerProps {
   operators: OperatorData[];
   selectedOperator: OperatorData;
   equippedWeapon: WeaponData;
+  credits: number;
+  cashPoints: number;
+  adSkinTrials?: Record<string, number>;
   onSelectOperator: (op: OperatorData) => void;
+  onPurchaseOperator?: (op: OperatorData, currency: 'credits' | 'cp') => boolean;
+  onOpenMissions?: () => void;
   onBack: () => void;
   onOpenStore?: () => void;
 }
@@ -386,7 +391,12 @@ export const OperatorsLayer: React.FC<OperatorsLayerProps> = ({
   operators,
   selectedOperator,
   equippedWeapon,
+  credits,
+  cashPoints,
+  adSkinTrials = {},
   onSelectOperator,
+  onPurchaseOperator,
+  onOpenMissions,
   onBack,
   onOpenStore,
 }) => {
@@ -394,6 +404,7 @@ export const OperatorsLayer: React.FC<OperatorsLayerProps> = ({
   const [activeSkinId, setActiveSkinId] = useState<string>(selectedOperator.selectedSkinId);
   const [categoryFilter, setCategoryFilter] = useState<'all' | OperatorCategory>('all');
   const [tab, setTab] = useState<'skins' | 'abilities' | 'lore'>('skins');
+  const [opToast, setOpToast] = useState<string | null>(null);
   const viewerMountRef = useRef<HTMLDivElement>(null);
   const viewerInstanceRef = useRef<LobbyViewer | null>(null);
 
@@ -528,12 +539,26 @@ export const OperatorsLayer: React.FC<OperatorsLayerProps> = ({
         </div>
 
         <div className="flex items-center space-x-2 text-[10px] lg:text-xs font-mono-tactical text-zinc-400 shrink-0">
-          <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded bg-zinc-900 border border-zinc-800 whitespace-nowrap">
+          <div className="flex items-center space-x-1 px-2 py-1 rounded bg-zinc-900 border border-zinc-800 whitespace-nowrap">
+            <span className="w-3.5 h-3.5 rounded-full bg-zinc-700 text-[8px] flex items-center justify-center font-bold text-zinc-200">C</span>
+            <span className="text-zinc-200 font-bold">{credits.toLocaleString()}</span>
+          </div>
+          <div className="flex items-center space-x-1 px-2 py-1 rounded bg-zinc-900 border border-amber-500/40 whitespace-nowrap">
+            <span className="w-3.5 h-3.5 rounded-full bg-amber-500 text-[8px] flex items-center justify-center font-bold text-black">CP</span>
+            <span className="text-amber-400 font-bold">{cashPoints.toLocaleString()}</span>
+          </div>
+          <div className="hidden md:flex items-center space-x-1.5 px-2.5 py-1 rounded bg-zinc-900 border border-zinc-800 whitespace-nowrap">
             <Award className="w-3.5 h-3.5 text-amber-400" />
-            <span>ROSTER: {operators.length} HEROES</span>
+            <span>{operators.filter(o => o.unlocked).length}/{operators.length} OWNED</span>
           </div>
         </div>
       </div>
+
+      {opToast && (
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-50 px-4 py-1.5 rounded bg-zinc-950/95 border border-amber-400 text-amber-300 text-xs font-mono-tactical font-bold shadow-xl">
+          {opToast}
+        </div>
+      )}
 
       {/* Main Content Workspace */}
       <div className="flex-1 min-h-0 flex flex-col min-[540px]:flex-row overflow-hidden relative">
@@ -605,12 +630,17 @@ export const OperatorsLayer: React.FC<OperatorsLayerProps> = ({
                       : 'bg-zinc-900/60 border-zinc-800 hover:border-zinc-700 hover:bg-zinc-900'
                   }`}
                 >
-                  {isEquipped && (
+                  {isEquipped ? (
                     <div className="hidden lg:flex absolute top-2 right-2 items-center space-x-1 px-1.5 py-0.5 bg-amber-500/20 text-amber-400 text-[10px] font-mono-tactical font-bold rounded border border-amber-500/40">
                       <Check className="w-2.5 h-2.5" />
                       <span>EQUIPPED</span>
                     </div>
-                  )}
+                  ) : !op.unlocked ? (
+                    <div className="absolute top-1.5 right-1.5 flex items-center space-x-1 px-1.5 py-0.5 bg-zinc-950/90 text-amber-300 text-[9px] font-mono-tactical font-bold rounded border border-amber-500/40">
+                      <Lock className="w-2.5 h-2.5 text-amber-400" />
+                      <span className="hidden lg:inline">{op.priceCP || 350} CP</span>
+                    </div>
+                  ) : null}
 
                   <div className="flex items-center space-x-2 lg:space-x-3">
                     <div className={`w-8 h-8 lg:w-11 lg:h-11 rounded border flex items-center justify-center font-heading text-xs lg:text-base font-black shrink-0 ${
@@ -728,7 +758,7 @@ export const OperatorsLayer: React.FC<OperatorsLayerProps> = ({
             </span>
             {isSaitama && (
               <span className="hidden lg:block text-xs font-mono-tactical text-amber-300">
-                CAPE: FLOWING WHITE · GLOVES & BOOTS: HEAVY RED · SUIT: YELLOW
+                TERRA 1 → TERRA 5 NOVA FORMS · SERIOUS FART SPACE FLIGHT · INFINITE PUNCH SCALING
               </span>
             )}
             {isSuperman && (
@@ -884,6 +914,7 @@ export const OperatorsLayer: React.FC<OperatorsLayerProps> = ({
                 <div className="space-y-2">
                   {activeOp.skins.map(skin => {
                     const isSkinSelected = activeSkinId === skin.id;
+                    const trialLeft = adSkinTrials[skin.id] || 0;
                     return (
                       <div
                         key={skin.id}
@@ -894,39 +925,62 @@ export const OperatorsLayer: React.FC<OperatorsLayerProps> = ({
                             : 'border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:border-zinc-700 hover:bg-zinc-900'
                         }`}
                       >
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center space-x-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center space-x-2.5 min-w-0">
                             <div
-                              className="w-4 h-4 rounded-full border-2 border-white/40 shadow-sm"
+                              className="w-4 h-4 rounded-full border-2 border-white/40 shadow-sm shrink-0"
                               style={{ backgroundColor: skin.primaryColor }}
                             />
-                            <h4 className="font-heading font-black text-sm text-white uppercase">
+                            <h4 className="font-heading font-black text-sm text-white uppercase truncate">
                               {skin.name}
                             </h4>
                           </div>
-                          <span className={`text-[10px] font-mono-tactical font-bold px-1.5 py-0.5 rounded uppercase ${
-                            skin.rarity === 'Mythic' ? 'bg-red-500/20 text-red-400 border border-red-500/40' :
-                            skin.rarity === 'Legendary' ? 'bg-amber-500/20 text-amber-400 border border-amber-500/40' :
-                            'bg-cyan-500/20 text-cyan-400 border border-cyan-500/40'
-                          }`}>
-                            {skin.rarity}
-                          </span>
+                          <div className="flex items-center space-x-1.5 shrink-0">
+                            {skin.isLocked ? (
+                              <span className="flex items-center space-x-1 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/50 text-amber-300 font-mono-tactical text-[9px] font-bold">
+                                <Lock className="w-2.5 h-2.5" />
+                                <span>{(skin.priceCredits || 1200).toLocaleString()}C · {skin.priceCP || 250}CP</span>
+                              </span>
+                            ) : trialLeft > 0 ? (
+                              <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/60 text-cyan-200 font-mono-tactical text-[9px] font-bold">
+                                {trialLeft}G AD TRIAL
+                              </span>
+                            ) : null}
+                            <span className={`text-[10px] font-mono-tactical font-bold px-1.5 py-0.5 rounded uppercase ${
+                              skin.rarity === 'Mythic' ? 'bg-red-500/20 text-red-400 border border-red-500/40' :
+                              skin.rarity === 'Legendary' ? 'bg-amber-500/20 text-amber-400 border border-amber-500/40' :
+                              'bg-cyan-500/20 text-cyan-400 border border-cyan-500/40'
+                            }`}>
+                              {skin.rarity}
+                            </span>
+                          </div>
                         </div>
 
-                        {/* Visual signature description for Saitama skins */}
+                        {/* Visual signature description for Saitama skins & Terra 1-5 forms */}
                         {isSaitama && (
                           <div className="mt-2 text-[11px] text-zinc-300 font-sans leading-relaxed border-t border-zinc-800/80 pt-1.5">
-                            {skin.id === 'skin_saitama_classic' && (
-                              <span>Yellow jumpsuit, flowing white cape with golden studs, heavy red gloves, and circular gold belt.</span>
+                            {skin.multiplier && (
+                              <span className="text-amber-400 font-mono-tactical font-black text-[10px] block">
+                                {skin.multiplier}
+                              </span>
                             )}
-                            {skin.id === 'skin_saitama_serious' && (
-                              <span>Dramatic ink shading, glowing golden aura, intense glaring eyes ready for Serious Punch.</span>
-                            )}
-                            {skin.id === 'skin_saitama_oppai' && (
-                              <span>Casual red hoodie with "OPPAI" print, denim jeans, and white/red sneakers.</span>
-                            )}
-                            {skin.id === 'skin_saitama_tracksuit' && (
-                              <span>Lightweight cyan training tracksuit for 100 push-ups, 100 sit-ups, and 10km morning run.</span>
+                            {skin.transformationLore ? (
+                              <span>{skin.transformationLore}</span>
+                            ) : (
+                              <>
+                                {skin.id === 'skin_saitama_classic' && (
+                                  <span>Yellow jumpsuit, flowing white cape with golden studs, heavy red gloves, and circular gold belt.</span>
+                                )}
+                                {skin.id === 'skin_saitama_serious' && (
+                                  <span>Dramatic ink shading, glowing golden aura, intense glaring eyes ready for Serious Punch.</span>
+                                )}
+                                {skin.id === 'skin_saitama_oppai' && (
+                                  <span>Casual red hoodie with "OPPAI" print, denim jeans, and white/red sneakers.</span>
+                                )}
+                                {skin.id === 'skin_saitama_tracksuit' && (
+                                  <span>Lightweight cyan training tracksuit for 100 push-ups, 100 sit-ups, and 10km morning run.</span>
+                                )}
+                              </>
                             )}
                           </div>
                         )}
@@ -1045,7 +1099,7 @@ export const OperatorsLayer: React.FC<OperatorsLayerProps> = ({
                       : isGoku
                       ? 'Limit-breaking martial mastery channeling divine Ki blasts, Kamehameha beams, Instant Transmission, and Super Saiyan transformations.'
                       : isSaitama
-                      ? 'Infinite strength, speed, durability, and reflexes. Has no biological limiters—power scales instantaneously to surpass any threat in existence.'
+                      ? 'Infinite strength and reflexes enhanced by Terra 1 → Terra 5 Nova evolutions. Each Terra form upgrades his punches (Gravity Wave → Cosmic Vortex → Orbital Crust → Twin Star-Splitter → Nova Erasure), while Serious Fart Propulsion lets him rocket through space and arenas.'
                       : isMaxwell
                       ? 'Grand Archmage wielding high-velocity Arcane Bolts, Chronos Stasis fields that freeze enemies and erase projectiles, dimensional Phase Blink, and Magic Transmission across 5 elements.'
                       : isKing
@@ -1311,12 +1365,12 @@ export const OperatorsLayer: React.FC<OperatorsLayerProps> = ({
                   )}
                   {isMaxwell && (
                     <p className="text-xs text-zinc-400 leading-relaxed font-sans border-t border-zinc-800 pt-2">
-                      Keeper of the Astral Veil, Maxwell Shodron bends spatial geometry and temporal flow with effortless precision, counter-spelling rogue witches and shattering armored lines alike.
+                      Keeper of the Astral Veil, The Aether bends spatial geometry and temporal flow with effortless precision, counter-spelling rogue witches and shattering armored lines alike.
                     </p>
                   )}
                   {isSilvester && (
                     <p className="text-xs text-zinc-400 leading-relaxed font-sans border-t border-zinc-800 pt-2">
-                      Forged across fifteen astral dominions, SILVESTER A.Jais fuses cosmic singularity control, temporal stasis, hyper-velocity warps, and sovereign armor into one unstoppable warrior.
+                      Forged across fifteen astral dominions, Jais Absolutely transforms between fifteen sovereign forms uniting cosmic singularity control, temporal stasis, hyper-velocity warps, and omega armor.
                     </p>
                   )}
                   {isDre && (
@@ -1620,19 +1674,19 @@ export const OperatorsLayer: React.FC<OperatorsLayerProps> = ({
                       <>
                         <div className="flex items-center space-x-2">
                           <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                          <span>100 PUSH-UPS</span>
+                          <span>TERRA 1–5 NOVA EVOLUTIONS ([T] FORM CYCLE)</span>
                         </div>
                         <div className="flex items-center space-x-2">
-                          <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                          <span>100 SIT-UPS</span>
+                          <span className="w-1.5 h-1.5 rounded-full bg-lime-400" />
+                          <span>SERIOUS FART SPACE FLIGHT ([X] FLY · [SHIFT] TURBO BOOST)</span>
                         </div>
                         <div className="flex items-center space-x-2">
-                          <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                          <span>100 SQUATS</span>
+                          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
+                          <span>FORM-SPECIFIC PUNCHES &amp; SERIOUS TABLE FLIP / NOVA ERASURE</span>
                         </div>
                         <div className="flex items-center space-x-2">
-                          <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                          <span>10 KILOMETER RUN EVERY SINGLE DAY!</span>
+                          <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
+                          <span>UP TO 78% PASSIVE DAMAGE REDUCTION + TERRA REGENERATION</span>
                         </div>
                       </>
                     ) : NEW_HERO_UI_META[activeOp.id] ? (
@@ -1657,7 +1711,59 @@ export const OperatorsLayer: React.FC<OperatorsLayerProps> = ({
 
           {/* Action Button */}
           <div className="pt-2 lg:pt-3 border-t border-zinc-800/80 shrink-0">
-            {activeSkin?.isLocked ? (
+            {!activeOp.unlocked ? (
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    onClick={() => {
+                      const ok = onPurchaseOperator?.(activeOp, 'credits');
+                      if (ok) {
+                        soundEngine.playUIClick('deploy');
+                        soundEngine.playPowerUp('quad_damage');
+                        setOpToast(`Unlocked ${activeOp.name}!`);
+                      } else {
+                        soundEngine.playUIClick('select');
+                        setOpToast(`Need ${(activeOp.priceCredits || 2000).toLocaleString()} Credits! Complete Daily Missions.`);
+                      }
+                      setTimeout(() => setOpToast(null), 2800);
+                    }}
+                    className="py-2.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-600 text-white font-heading font-black uppercase tracking-wider text-xs clip-tactical-sm active:scale-95 transition-all flex items-center justify-center space-x-1.5"
+                  >
+                    <Lock className="w-3.5 h-3.5 text-zinc-300" />
+                    <span>BUY {(activeOp.priceCredits || 2000).toLocaleString()} C</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      const ok = onPurchaseOperator?.(activeOp, 'cp');
+                      if (ok) {
+                        soundEngine.playUIClick('deploy');
+                        soundEngine.playPowerUp('quad_damage');
+                        setOpToast(`Unlocked ${activeOp.name}!`);
+                      } else {
+                        soundEngine.playUIClick('select');
+                        setOpToast(`Need ${(activeOp.priceCP || 400).toLocaleString()} CP! Complete Daily Missions.`);
+                      }
+                      setTimeout(() => setOpToast(null), 2800);
+                    }}
+                    className="py-2.5 bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-500 text-black font-heading font-black uppercase tracking-wider text-xs clip-tactical-sm hover:brightness-110 active:scale-95 transition-all shadow-lg shadow-amber-500/20 flex items-center justify-center space-x-1.5"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>BUY {(activeOp.priceCP || 400).toLocaleString()} CP</span>
+                  </button>
+                </div>
+                {onOpenMissions && (
+                  <button
+                    onClick={() => {
+                      soundEngine.playUIClick('tab');
+                      onOpenMissions();
+                    }}
+                    className="w-full py-1.5 bg-emerald-950/60 hover:bg-emerald-900/70 border border-emerald-500/50 text-emerald-300 font-mono-tactical text-[10px] font-bold uppercase rounded transition-all"
+                  >
+                    EARN CREDITS &amp; CP IN DAILY MISSIONS →
+                  </button>
+                )}
+              </div>
+            ) : activeSkin?.isLocked ? (
               <button
                 onClick={() => {
                   soundEngine.playUIClick('select');
@@ -1668,7 +1774,9 @@ export const OperatorsLayer: React.FC<OperatorsLayerProps> = ({
                 className="w-full py-2.5 lg:py-3.5 bg-gradient-to-r from-amber-600 via-amber-500 to-yellow-500 text-black font-black uppercase tracking-widest text-xs lg:text-sm clip-tactical-sm hover:brightness-110 active:scale-95 transition-all shadow-xl shadow-amber-500/25 flex items-center justify-center space-x-2"
               >
                 <Lock className="w-4 h-4 stroke-[2.5]" />
-                <span>UNLOCK IN STORE ({activeSkin.priceCP || 350} CP)</span>
+                <span>
+                  UNLOCK IN STORE ({(activeSkin.priceCredits || 1200).toLocaleString()} C / {activeSkin.priceCP || 250} CP · 2G AD TRIAL)
+                </span>
               </button>
             ) : (
               <button

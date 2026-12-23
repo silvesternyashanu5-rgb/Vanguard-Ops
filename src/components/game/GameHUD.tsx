@@ -12,12 +12,25 @@ import {
   Check,
   RotateCcw,
   ZoomIn,
+  Clock,
+  Shield,
+  Sliders,
+  Volume2,
+  Monitor,
+  GraduationCap,
+  Wrench,
+  ChevronDown,
+  ChevronUp,
+  ChevronRight,
+  Send,
 } from 'lucide-react';
 import { CombatEngine } from '../../game/combatEngine';
+import { CinematicUltimateBannerState } from '../../game/ultimateCinematic';
 import {
   CombatantScore,
   CustomHudLayout,
   KillFeedEntry,
+  KillScorePopupData,
   OperatorData,
   WeaponData,
   EndOfMatchStats,
@@ -25,6 +38,8 @@ import {
   QuickCommsType,
   GameSettings,
   MaxwellElement,
+  DualUltimateClashHudState,
+  DuelOpponentStatus,
 } from '../../types/game';
 import { CAMERA_VIEWPOINT_PRESETS, DEFAULT_SETTINGS } from '../../data/gameData';
 import {
@@ -34,6 +49,7 @@ import {
   SILVESTER_15_POWERS,
   WheelLayoutVariant,
   getControlProfileForOperator,
+  resolveControlProfileForForm,
 } from '../../data/operatorControls';
 import { soundEngine } from '../../audio/soundEngine';
 import { EndOfMatchScreen } from './EndOfMatchScreen';
@@ -47,6 +63,7 @@ interface GameHUDProps {
   onExitMatch: () => void;
   onPlayAgain: () => void;
   onOpenStore?: () => void;
+  onCompleteTraining?: () => void;
 }
 
 type RadarBlip = {
@@ -364,9 +381,15 @@ const renderControlIcon = (icon: OperatorWheelButtonSpec['icon'], isMeleeFist?: 
     case 'sigil':
       return (
         <svg viewBox="0 0 36 36" className="w-6 h-6 sm:w-7 sm:h-7">
-          <polygon points="18,4 30,25 6,25" fill="none" stroke="#c084fc" strokeWidth="2" strokeLinejoin="round" />
-          <polygon points="18,32 30,11 6,11" fill="none" stroke="#facc15" strokeWidth="1.8" strokeLinejoin="round" />
-          <circle cx="18" cy="18" r="3.6" fill="#e9d5ff" />
+          <circle cx="18" cy="18" r="12" fill="none" stroke="#c084fc" strokeWidth="1.7" opacity="0.65" />
+          <path
+            d="M18 3 L21.8 14.2 L33 18 L21.8 21.8 L18 33 L14.2 21.8 L3 18 L14.2 14.2 Z"
+            fill="rgba(192,132,252,0.28)"
+            stroke="#facc15"
+            strokeWidth="1.8"
+            strokeLinejoin="round"
+          />
+          <circle cx="18" cy="18" r="3.4" fill="#f3e8ff" />
         </svg>
       );
     case 'stasis':
@@ -623,6 +646,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onExitMatch,
   onPlayAgain,
   onOpenStore,
+  onCompleteTraining,
 }) => {
   const [health, setHealth] = useState(100);
   const [armor, setArmor] = useState(50);
@@ -632,6 +656,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [isFlying, setIsFlying] = useState(false);
   const [isThermalOverload, setIsThermalOverload] = useState(false);
   const [isChargingKi, setIsChargingKi] = useState(false);
+  const [activeSkinId, setActiveSkinId] = useState<string>(() => {
+    const sk = operator.skins.find(s => s.id === operator.selectedSkinId) || operator.skins[0];
+    return sk?.id || '';
+  });
+  const [activeSkinName, setActiveSkinName] = useState<string>(() => {
+    const sk = operator.skins.find(s => s.id === operator.selectedSkinId) || operator.skins[0];
+    return sk?.name || '';
+  });
   const [magicElement, setMagicElement] = useState<MaxwellElement>(engine.currentMagicElement || 'arcane');
   const [ammo, setAmmo] = useState({ current: 30, reserve: 120 });
   const [weapon, setWeapon] = useState<WeaponData>(engine.getCurrentWeapon());
@@ -640,6 +672,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [isReloading, setIsReloading] = useState(false);
   const [killFeed, setKillFeed] = useState<KillFeedEntry[]>([]);
   const [scores, setScores] = useState<CombatantScore[]>([]);
+  const [killScorePopup, setKillScorePopup] = useState<KillScorePopupData | null>(null);
+  const killPopupTimerRef = useRef<number | null>(null);
   const [hitmarker, setHitmarker] = useState<{ isHeadshot: boolean; damage: number } | null>(null);
   const [activePowerUp, setActivePowerUp] = useState<{ type: string; duration: number } | null>(null);
   const [endMatchStats, setEndMatchStats] = useState<EndOfMatchStats | null>(null);
@@ -647,9 +681,32 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [showScoreboard, setShowScoreboard] = useState(false);
   const [localSettings, setLocalSettings] = useState<GameSettings>(settings);
 
-  // Live On-Screen Drag & Resize HUD Layout Editor & Live Camera Zoom Editor
+  // Training Center Staged Guide & Interactive Options Explorer
+  const isTrainingMode = engine.getIsTraining();
+  const [showTrainingGuide, setShowTrainingGuide] = useState<boolean>(() => engine.getIsTraining());
+  const [trainingStage, setTrainingStage] = useState<1 | 2 | 3 | 4>(1);
+  const [openOptionSection, setOpenOptionSection] = useState<
+    'controls' | 'camera' | 'audio' | 'graphics' | 'crosshair' | null
+  >('controls');
+  const [inspectedOptions, setInspectedOptions] = useState<Record<string, boolean>>({ controls: true });
+  const [deflectedHits, setDeflectedHits] = useState(0);
+  const [repairedEvents, setRepairedEvents] = useState(0);
+  const [trainingBannerEvent, setTrainingBannerEvent] = useState<string | null>(null);
+  const [showTrainingCompleteAnim, setShowTrainingCompleteAnim] = useState(false);
+  const trainingBannerTimerRef = useRef<number | null>(null);
+  const trainingCompleteTimerRef = useRef<number | null>(null);
+  const [ultimateCinema, setUltimateCinema] = useState<CinematicUltimateBannerState | null>(null);
+  const [dualClash, setDualClash] = useState<DualUltimateClashHudState | null>(null);
+  const [duelOpponent, setDuelOpponent] = useState<DuelOpponentStatus | null>(null);
+  const [enemyBarVisible, setEnemyBarVisible] = useState(false);
+  const enemyBarTimerRef = useRef<number | null>(null);
+  const lastEnemyHpRef = useRef<Map<string, number>>(new Map());
+
+  // Live On-Screen Drag & Resize HUD Layout Editor & Live Settings Drawer
   const [isEditingHud, setIsEditingHud] = useState(false);
   const [isEditingZoom, setIsEditingZoom] = useState(false);
+  const [liveSettingsTab, setLiveSettingsTab] = useState<'camera' | 'combat' | 'fx'>('camera');
+  const [isLiveMinimized, setIsLiveMinimized] = useState(false);
   const [editingSlot, setEditingSlot] = useState<HudSlotKey>('actionWheel');
   const draggingHudSlot = useRef<HudSlotKey | null>(null);
   const hudRootRef = useRef<HTMLDivElement>(null);
@@ -657,19 +714,67 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   // Minimap radar blips
   const [radarBlips, setRadarBlips] = useState<RadarBlip[]>([]);
 
-  // Tactical Communication & Connection
+  // Tactical Communication & Sequential Pop-up Queue
   const [showCommsMenu, setShowCommsMenu] = useState(false);
+  const [customChatText, setCustomChatText] = useState('');
   const [activeCallout, setActiveCallout] = useState<string | null>(null);
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
-    {
-      id: '1',
-      sender: 'System',
-      isPlayer: false,
-      text: 'Match active [EU-WEST 24ms].',
-      time: '00:01',
-      channel: 'system',
-    },
-  ]);
+  const [activeChatPopup, setActiveChatPopup] = useState<ChatMessage | null>(null);
+  const [chatPopupFading, setChatPopupFading] = useState(false);
+  const activeChatPopupRef = useRef<ChatMessage | null>(null);
+  const chatQueueRef = useRef<ChatMessage[]>([]);
+  const chatDisplayTimerRef = useRef<number | null>(null);
+  const chatFadeTimerRef = useRef<number | null>(null);
+  const chatGapTimerRef = useRef<number | null>(null);
+
+  const pumpChatQueueRef = useRef<() => void>(() => {});
+  pumpChatQueueRef.current = () => {
+    const next = chatQueueRef.current.shift() || null;
+    if (!next) {
+      activeChatPopupRef.current = null;
+      setActiveChatPopup(null);
+      setChatPopupFading(false);
+      return;
+    }
+    activeChatPopupRef.current = next;
+    setActiveChatPopup(next);
+    setChatPopupFading(false);
+    if (chatDisplayTimerRef.current !== null) window.clearTimeout(chatDisplayTimerRef.current);
+    if (chatFadeTimerRef.current !== null) window.clearTimeout(chatFadeTimerRef.current);
+    if (chatGapTimerRef.current !== null) window.clearTimeout(chatGapTimerRef.current);
+    chatDisplayTimerRef.current = window.setTimeout(() => {
+      chatDisplayTimerRef.current = null;
+      setChatPopupFading(true);
+      chatFadeTimerRef.current = window.setTimeout(() => {
+        chatFadeTimerRef.current = null;
+        activeChatPopupRef.current = null;
+        setActiveChatPopup(null);
+        setChatPopupFading(false);
+        chatGapTimerRef.current = window.setTimeout(() => {
+          chatGapTimerRef.current = null;
+          pumpChatQueueRef.current();
+        }, 160);
+      }, 280);
+    }, 2400);
+  };
+
+  const enqueueChatPopup = (msg: ChatMessage) => {
+    if (chatQueueRef.current.length >= 6) {
+      chatQueueRef.current.shift();
+    }
+    chatQueueRef.current.push(msg);
+    if (!activeChatPopupRef.current) {
+      pumpChatQueueRef.current();
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (chatDisplayTimerRef.current !== null) window.clearTimeout(chatDisplayTimerRef.current);
+      if (chatFadeTimerRef.current !== null) window.clearTimeout(chatFadeTimerRef.current);
+      if (chatGapTimerRef.current !== null) window.clearTimeout(chatGapTimerRef.current);
+      if (enemyBarTimerRef.current !== null) window.clearTimeout(enemyBarTimerRef.current);
+    };
+  }, []);
 
   // Persistent Bottom-Left Analog Joystick state
   const [joyOffset, setJoyOffset] = useState({ x: 0, y: 0 });
@@ -684,11 +789,23 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const lookMouseMoved = useRef<boolean>(false);
   const msgSeqRef = useRef<number>(0);
 
-  const profile = getControlProfileForOperator(operator.id);
+  // Shoot/Attack button hold-to-aim & focus mode state
+  const [activeFireAimTarget, setActiveFireAimTarget] = useState<string | null>(null);
+  const activeFireAimTargetRef = useRef<string | null>(null);
+  activeFireAimTargetRef.current = activeFireAimTarget;
+  const fireAimTouchId = useRef<number | null>(null);
+  const fireAimMouseActive = useRef<boolean>(false);
+  const lastFireAimPos = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+
   const isSaitama = operator.id === 'saitama';
+  const isMaxwell = operator.id === 'maxwell_shodron';
+  const profile = resolveControlProfileForForm(
+    operator,
+    activeSkinId,
+    isMaxwell ? magicElement : undefined
+  );
   const isGoku = operator.id === 'son_goku';
   const isSuperman = operator.id === 'superman';
-  const isMaxwell = operator.id === 'maxwell_shodron';
   const isKing = operator.id === 'king_opm';
   const isFlash = operator.id === 'the_flash';
   const isLantern = operator.id === 'green_lantern';
@@ -704,6 +821,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const isMuzan = operator.id === 'muzan_kibutsuji';
   const isNewHero = NEW_HERO_IDS.has(operator.id);
   const canFlyHero =
+    isSaitama ||
     isSuperman ||
     isLantern ||
     isShazam ||
@@ -724,14 +842,92 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   };
   const wheelShell = getWheelShellStyles(profile.wheelVariant);
   const activeElementUi = MAXWELL_ELEMENT_UI[magicElement];
+  const isFireButtonAimEnabled = localSettings.fireButtonAim ?? true;
+  const isFocusHideEnabled = localSettings.focusHideOnAim ?? true;
+  const isHoldingFireAim = activeFireAimTarget !== null;
+  const isCinemaAnimationPlaying = Boolean(ultimateCinema?.active);
+  const isFocusHideActive =
+    isHoldingFireAim &&
+    isFocusHideEnabled &&
+    !isEditingHud &&
+    !isEditingZoom &&
+    !showSettings &&
+    !endMatchStats;
+
+  // When a cinematic/ultimate animation begins, release any held controls cleanly
+  useEffect(() => {
+    if (!isCinemaAnimationPlaying) return;
+    joyTouchId.current = null;
+    joyMouseActive.current = false;
+    setJoyOffset({ x: 0, y: 0 });
+    engine.moveInput.x = 0;
+    engine.moveInput.y = 0;
+
+    fireAimTouchId.current = null;
+    fireAimMouseActive.current = false;
+    setActiveFireAimTarget(null);
+    engine.stopFiring();
+    if (localSettings.autoAds && engine.isADS) {
+      engine.setADS(false);
+      setIsADS(false);
+    }
+
+    lookTouchId.current = null;
+    lookMouseActive.current = false;
+    lookMouseMoved.current = false;
+    engine.lookInput.x = 0;
+    engine.lookInput.y = 0;
+
+    setIsChargingKi(false);
+    engine.stopKiCharging();
+  }, [isCinemaAnimationPlaying, engine, localSettings.autoAds]);
 
   useEffect(() => {
     setLocalSettings(settings);
   }, [settings]);
 
-  // Connect Engine Callbacks
   useEffect(() => {
+    const sk = operator.skins.find(s => s.id === operator.selectedSkinId) || operator.skins[0];
+    setActiveSkinId(sk?.id || '');
+    setActiveSkinName(sk?.name || '');
+  }, [operator.id, operator.selectedSkinId, operator.skins]);
+
+  // Safety release if mouse button is released outside viewport or window loses focus while holding shoot/aim
+  useEffect(() => {
+    const releaseAllFireAim = () => {
+      if (
+        fireAimMouseActive.current ||
+        fireAimTouchId.current !== null ||
+        activeFireAimTargetRef.current !== null
+      ) {
+        fireAimMouseActive.current = false;
+        fireAimTouchId.current = null;
+        setActiveFireAimTarget(null);
+        engine.stopFiring();
+        if (localSettings.autoAds && engine.isADS) {
+          engine.setADS(false);
+          setIsADS(false);
+        }
+      }
+    };
+    window.addEventListener('mouseup', releaseAllFireAim);
+    window.addEventListener('blur', releaseAllFireAim);
+    return () => {
+      window.removeEventListener('mouseup', releaseAllFireAim);
+      window.removeEventListener('blur', releaseAllFireAim);
+    };
+  }, [engine, localSettings.autoAds]);
+
+  // Connect Engine Callbacks while preserving App-level DB/mission hooks
+  useEffect(() => {
+    const prevOnKillFeed = engine.callbacks.onKillFeed;
     const prevOnMatchOver = engine.callbacks.onMatchOver;
+    const prevOnMatchOverWithStats = engine.callbacks.onMatchOverWithStats;
+    const prevOnAbilityUsed = engine.callbacks.onAbilityUsed;
+    const prevOnDamageDealt = engine.callbacks.onDamageDealt;
+    const prevOnKillScorePopup = engine.callbacks.onKillScorePopup;
+    const prevOnTrainingEvent = engine.callbacks.onTrainingEvent;
+
     engine.callbacks = {
       onHealthChanged: (h: number, a: number) => {
         setHealth(h);
@@ -745,6 +941,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       },
       onKillFeed: (entry: KillFeedEntry) => {
         setKillFeed(prev => [entry, ...prev.filter(k => k.id !== entry.id).slice(0, 3)]);
+        prevOnKillFeed?.(entry);
       },
       onScoresUpdated: (newScores: CombatantScore[]) => {
         setScores(newScores);
@@ -755,6 +952,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         setEndMatchStats(stats);
       },
       onMatchOverWithStats: (stats: EndOfMatchStats) => {
+        prevOnMatchOverWithStats?.(stats);
         setEndMatchStats(stats);
       },
       onHitmarker: (isHeadshot: boolean, damage: number) => {
@@ -781,6 +979,94 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       onElementChanged: (element: MaxwellElement) => {
         setMagicElement(element);
       },
+      onSkinChanged: (skinId: string, skinName: string) => {
+        setActiveSkinId(skinId);
+        setActiveSkinName(skinName);
+      },
+      onAbilityUsed: (countDelta: number) => {
+        prevOnAbilityUsed?.(countDelta);
+      },
+      onDamageDealt: (amount: number) => {
+        prevOnDamageDealt?.(amount);
+      },
+      onKillScorePopup: (popup: KillScorePopupData) => {
+        prevOnKillScorePopup?.(popup);
+        setKillScorePopup(popup);
+        if (killPopupTimerRef.current !== null) {
+          window.clearTimeout(killPopupTimerRef.current);
+        }
+        killPopupTimerRef.current = window.setTimeout(() => {
+          setKillScorePopup(null);
+          killPopupTimerRef.current = null;
+        }, 2750);
+      },
+      onTrainingEvent: (event: 'shielded_hit' | 'world_repaired') => {
+        prevOnTrainingEvent?.(event);
+        if (event === 'shielded_hit') {
+          setDeflectedHits(prev => prev + 1);
+          setTrainingBannerEvent('0 DMG DEFLECTED — ENEMY ATTACKS CANNOT INJURE YOU');
+        } else if (event === 'world_repaired') {
+          setRepairedEvents(prev => prev + 1);
+          setTrainingBannerEvent('WORLD SELF-REPAIRED — GROUND & TREES RESTORED');
+        }
+        if (trainingBannerTimerRef.current !== null) {
+          window.clearTimeout(trainingBannerTimerRef.current);
+        }
+        trainingBannerTimerRef.current = window.setTimeout(() => {
+          setTrainingBannerEvent(null);
+          trainingBannerTimerRef.current = null;
+        }, 2200);
+      },
+      onUltimateCinematicChanged: (state: CinematicUltimateBannerState | null) => {
+        setUltimateCinema(state);
+      },
+      onDualUltimateClashChanged: (clash: DualUltimateClashHudState | null) => {
+        setDualClash(clash);
+      },
+      onDuelOpponentChanged: (rival: DuelOpponentStatus | null) => {
+        if (!rival) {
+          if (enemyBarTimerRef.current !== null) {
+            window.clearTimeout(enemyBarTimerRef.current);
+            enemyBarTimerRef.current = null;
+          }
+          setEnemyBarVisible(false);
+          setDuelOpponent(null);
+          return;
+        }
+        const prevHp = lastEnemyHpRef.current.get(rival.name);
+        const tookDamage = Boolean(rival.isHitEvent) || (prevHp !== undefined && rival.health < prevHp);
+        lastEnemyHpRef.current.set(rival.name, rival.health);
+        setDuelOpponent(rival);
+        if (tookDamage) {
+          setEnemyBarVisible(true);
+          if (enemyBarTimerRef.current !== null) {
+            window.clearTimeout(enemyBarTimerRef.current);
+          }
+          enemyBarTimerRef.current = window.setTimeout(() => {
+            setEnemyBarVisible(false);
+            enemyBarTimerRef.current = null;
+          }, 3000);
+        }
+      },
+    };
+
+    return () => {
+      if (killPopupTimerRef.current !== null) {
+        window.clearTimeout(killPopupTimerRef.current);
+        killPopupTimerRef.current = null;
+      }
+      if (trainingBannerTimerRef.current !== null) {
+        window.clearTimeout(trainingBannerTimerRef.current);
+        trainingBannerTimerRef.current = null;
+      }
+      if (trainingCompleteTimerRef.current !== null) {
+        window.clearTimeout(trainingCompleteTimerRef.current);
+        trainingCompleteTimerRef.current = null;
+      }
+      if (enemyBarTimerRef.current !== null) {
+        window.clearTimeout(enemyBarTimerRef.current);
+        enemyBarTimerRef.current = null;
+      }
     };
   }, [engine]);
 
@@ -851,7 +1137,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         : isThor
         ? ['Thor: By Odin’s beard, Mjolnir hungers for battle!', 'Overwatch: Bifrost atmospheric anomaly!']
         : isSilvester
-        ? ['Silvester A.Jais: Fifteen Sovereign powers armed. Observe.', 'Overwatch: Omega Sovereign singularity detected!']
+        ? ['Jais Absolutely: Fifteen Sovereign transformations armed. Observe.', 'Overwatch: Omega Sovereign singularity detected!']
         : isDre
         ? ['Dre: 808 subwoofers armed. Drop the bass on their squad!', 'Overwatch: Sonic bass shockwave incoming!']
         : isTruth
@@ -871,18 +1157,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         : ['Overwatch: Hostiles active in sector.', 'Ghost_07: Moving in!'];
 
       const randomChat = chatterList[Math.floor(Math.random() * chatterList.length)];
-      const [sender, text] = randomChat.split(':');
-      setChatMessages(prev => [
-        ...prev.slice(-2),
-        {
-          id: `chat_${Date.now()}_${++msgSeqRef.current}`,
-          sender,
-          isPlayer: false,
-          text,
-          time: 'Live',
-          channel: 'team',
-        },
-      ]);
+      const colonIdx = randomChat.indexOf(':');
+      const sender = colonIdx >= 0 ? randomChat.slice(0, colonIdx).trim() : 'Overwatch';
+      const text = colonIdx >= 0 ? randomChat.slice(colonIdx + 1).trim() : randomChat;
+      enqueueChatPopup({
+        id: `chat_${Date.now()}_${++msgSeqRef.current}`,
+        sender,
+        isPlayer: false,
+        text,
+        time: 'Live',
+        channel: 'team',
+      });
     }, 16000);
 
     return () => clearInterval(chatInterval);
@@ -899,7 +1184,23 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         setShowSettings(prev => !prev);
         return;
       }
-      if (showSettings || endMatchStats || isEditingHud) return;
+      if (
+        dualClash?.active &&
+        !showSettings &&
+        !endMatchStats &&
+        (e.code === 'Space' ||
+          e.key === ' ' ||
+          e.key === 'f' ||
+          e.key === 'F' ||
+          e.key === 'q' ||
+          e.key === 'Q' ||
+          e.key === 'Enter')
+      ) {
+        e.preventDefault();
+        engine.triggerClashHit();
+        return;
+      }
+      if (showSettings || endMatchStats || isEditingHud || isCinemaAnimationPlaying) return;
 
       // Movement (Front, Back, Left, Right)
       if (e.key === 'w' || e.key === 'W') engine.moveInput.y = 1;
@@ -982,11 +1283,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       }
       if (e.key === 't' || e.key === 'T') {
         if (isMaxwell) engine.transmuteElement();
-        else if (isSilvester) engine.triggerSilvesterDivineOverdrive();
         else if (isDre) engine.triggerDreAmplify();
         else if (isTruth) engine.triggerTruthTrueSight();
         else if (isBaby) engine.triggerBabyNapShield();
-        else if (isNewHero || operator.skins.length > 1) engine.transformNextForm();
       }
       if (e.key === 'r' || e.key === 'R') {
         engine.reload();
@@ -1028,7 +1327,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     };
 
     const handleMouseMove = (e: MouseEvent) => {
-      if (showSettings || endMatchStats || isEditingHud) return;
+      if (showSettings || endMatchStats || isEditingHud || isCinemaAnimationPlaying) return;
       if (document.pointerLockElement) {
         engine.lookDelta.x += e.movementX;
         engine.lookDelta.y += e.movementY;
@@ -1048,18 +1347,18 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('contextmenu', handleContextMenu);
     };
-  }, [engine, showSettings, endMatchStats, isEditingHud, operator.id, operator.skins.length, isNewHero, isGoku, isSuperman, isMaxwell, isKing, isFlash, isLantern, isShazam, isThor, isSilvester, isDre, isTruth, isHeiliea, isBaby, isZenitsu, isTanjiro, isMuzan, canFlyHero]);
+  }, [engine, showSettings, endMatchStats, isEditingHud, isCinemaAnimationPlaying, dualClash?.active, operator.id, operator.skins.length, isNewHero, isGoku, isSuperman, isMaxwell, isKing, isFlash, isLantern, isShazam, isThor, isSilvester, isDre, isTruth, isHeiliea, isBaby, isZenitsu, isTanjiro, isMuzan, canFlyHero]);
 
-  // Release pointer lock when Settings, HUD Editor, or Live Zoom Editor opens
+  // Release pointer lock when Settings, HUD Editor, Live Zoom Editor, or Cinematic Animation opens
   useEffect(() => {
-    if ((showSettings || isEditingHud || isEditingZoom) && document.pointerLockElement) {
+    if ((showSettings || isEditingHud || isEditingZoom || isCinemaAnimationPlaying) && document.pointerLockElement) {
       document.exitPointerLock?.();
     }
-  }, [showSettings, isEditingHud, isEditingZoom]);
+  }, [showSettings, isEditingHud, isEditingZoom, isCinemaAnimationPlaying]);
 
   // Execute any operator-specific control action
   const executeControlAction = (action: ControlActionType, phase: 'down' | 'up' | 'click') => {
-    if (isEditingHud) return;
+    if (isEditingHud || (isCinemaAnimationPlaying && phase !== 'up')) return;
 
     if (action === 'fire_hold') {
       if (phase === 'down') engine.startFiring();
@@ -1302,7 +1601,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         engine.triggerMuzanShockwave();
         break;
       case 'transform_form':
-        engine.transformNextForm();
+        // Mid-match transformations are locked
         break;
       case 'iron_missiles':
         engine.triggerIronMissiles();
@@ -1514,12 +1813,55 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     updateHudSlot(draggingHudSlot.current, { x: Math.round(px), y: Math.round(py) });
   };
 
+  const beginFireAim = (
+    targetKey: string,
+    clientX: number,
+    clientY: number,
+    touchId: number | null
+  ) => {
+    if (isEditingHud || showSettings || endMatchStats || isCinemaAnimationPlaying) return;
+    if (touchId !== null) {
+      fireAimTouchId.current = touchId;
+    } else {
+      fireAimMouseActive.current = true;
+    }
+    lastFireAimPos.current = { x: clientX, y: clientY };
+    setActiveFireAimTarget(targetKey);
+    if (localSettings.autoAds && !engine.isADS) {
+      engine.setADS(true);
+      setIsADS(true);
+    }
+    executeControlAction('fire_hold', 'down');
+  };
+
+  const endFireAim = () => {
+    if (
+      fireAimTouchId.current === null &&
+      !fireAimMouseActive.current &&
+      activeFireAimTargetRef.current === null
+    ) {
+      return;
+    }
+    fireAimTouchId.current = null;
+    fireAimMouseActive.current = false;
+    setActiveFireAimTarget(null);
+    executeControlAction('fire_hold', 'up');
+    if (localSettings.autoAds && engine.isADS) {
+      engine.setADS(false);
+      setIsADS(false);
+    }
+  };
+
   // Screen swipe camera look (see around freely anywhere outside buttons)
   const handleViewportTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (showSettings || endMatchStats || isEditingHud) return;
+    if (showSettings || endMatchStats || isEditingHud || isCinemaAnimationPlaying) return;
     for (let i = 0; i < e.changedTouches.length; i++) {
       const touch = e.changedTouches[i];
-      if (touch.identifier !== joyTouchId.current && lookTouchId.current === null) {
+      if (
+        touch.identifier !== joyTouchId.current &&
+        touch.identifier !== fireAimTouchId.current &&
+        lookTouchId.current === null
+      ) {
         lookTouchId.current = touch.identifier;
         lastLookPos.current = { x: touch.clientX, y: touch.clientY };
       }
@@ -1536,6 +1878,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       const touch = e.changedTouches[i];
       if (touch.identifier === joyTouchId.current) {
         updateJoystickFromPoint(touch.clientX, touch.clientY);
+      } else if (touch.identifier === fireAimTouchId.current) {
+        if (isFireButtonAimEnabled) {
+          const dx = touch.clientX - lastFireAimPos.current.x;
+          const dy = touch.clientY - lastFireAimPos.current.y;
+          engine.lookDelta.x += dx * 1.35;
+          engine.lookDelta.y += dy * 1.35;
+        }
+        lastFireAimPos.current = { x: touch.clientX, y: touch.clientY };
       } else if (touch.identifier === lookTouchId.current) {
         const dx = touch.clientX - lastLookPos.current.x;
         const dy = touch.clientY - lastLookPos.current.y;
@@ -1552,6 +1902,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       const touch = e.changedTouches[i];
       if (touch.identifier === joyTouchId.current) {
         resetJoystick();
+      } else if (touch.identifier === fireAimTouchId.current) {
+        endFireAim();
       } else if (touch.identifier === lookTouchId.current) {
         lookTouchId.current = null;
       }
@@ -1563,17 +1915,32 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     setActiveCallout(label);
     setTimeout(() => setActiveCallout(null), 2600);
     setShowCommsMenu(false);
-    setChatMessages(prev => [
-      ...prev.slice(-2),
-      {
-        id: `comms_${Date.now()}_${++msgSeqRef.current}`,
-        sender: operator.name,
-        isPlayer: true,
-        text: label.toUpperCase(),
-        time: 'Now',
-        channel: 'team',
-      },
-    ]);
+    enqueueChatPopup({
+      id: `comms_${Date.now()}_${++msgSeqRef.current}`,
+      sender: operator.name,
+      isPlayer: true,
+      text: label.toUpperCase(),
+      time: 'Now',
+      channel: 'team',
+    });
+  };
+
+  const sendCustomChat = () => {
+    const trimmed = customChatText.trim();
+    if (!trimmed) return;
+    soundEngine.playUIClick('tab');
+    setActiveCallout(trimmed);
+    setTimeout(() => setActiveCallout(null), 2600);
+    enqueueChatPopup({
+      id: `msg_${Date.now()}_${++msgSeqRef.current}`,
+      sender: operator.name,
+      isPlayer: true,
+      text: trimmed,
+      time: 'Now',
+      channel: 'team',
+    });
+    setCustomChatText('');
+    setShowCommsMenu(false);
   };
 
   const activeEditTransform = hudLayout[editingSlot];
@@ -1583,10 +1950,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       ref={hudRootRef}
       className="absolute inset-0 z-30 select-none overflow-hidden touch-none"
       onWheel={e => {
-        if (showSettings || endMatchStats || showScoreboard || isEditingHud) return;
+        if (showSettings || endMatchStats || showScoreboard || isEditingHud || isCinemaAnimationPlaying) return;
         const curZoom = localSettings.cameraZoom ?? DEFAULT_SETTINGS.cameraZoom ?? 1.0;
         const step = e.deltaY > 0 ? 0.08 : -0.08;
-        const nextZoom = Math.max(0.55, Math.min(2.2, Number((curZoom + step).toFixed(2))));
+        const nextZoom = Math.max(0.55, Math.min(3.2, Number((curZoom + step).toFixed(2))));
         if (nextZoom !== curZoom) {
           handleSettingsChange({ ...localSettings, cameraZoom: nextZoom });
         }
@@ -1602,6 +1969,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         }
         if (joyMouseActive.current) {
           updateJoystickFromPoint(e.clientX, e.clientY);
+        } else if (fireAimMouseActive.current) {
+          if (isFireButtonAimEnabled) {
+            const dx = e.clientX - lastFireAimPos.current.x;
+            const dy = e.clientY - lastFireAimPos.current.y;
+            engine.lookDelta.x += dx * 1.25;
+            engine.lookDelta.y += dy * 1.25;
+          }
+          lastFireAimPos.current = { x: e.clientX, y: e.clientY };
         } else if (lookMouseActive.current && !document.pointerLockElement) {
           const dx = e.clientX - lastLookPos.current.x;
           const dy = e.clientY - lastLookPos.current.y;
@@ -1618,8 +1993,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         if (joyMouseActive.current) {
           resetJoystick();
         }
+        if (fireAimMouseActive.current) {
+          endFireAim();
+        }
         if (lookMouseActive.current) {
-          if (!lookMouseMoved.current && e.button === 0 && !showSettings && !endMatchStats && !isEditingHud) {
+          if (!lookMouseMoved.current && e.button === 0 && !showSettings && !endMatchStats && !isEditingHud && !isCinemaAnimationPlaying) {
             engine.startFiring();
             setTimeout(() => engine.stopFiring(), 120);
           }
@@ -1628,7 +2006,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         }
       }}
       onMouseDown={e => {
-        if (showSettings || endMatchStats || isEditingHud) return;
+        if (showSettings || endMatchStats || isEditingHud || isCinemaAnimationPlaying) return;
         if (e.target === e.currentTarget) {
           if (document.pointerLockElement && e.button === 0) {
             engine.startFiring();
@@ -1645,19 +2023,21 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {isThermalOverload && (
         <>
           <div className="absolute inset-0 pointer-events-none z-10 border-[12px] border-red-600/70 shadow-[inset_0_0_95px_rgba(239,68,68,0.75)] animate-pulse" />
-          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 pointer-events-none px-3 py-1 rounded-full bg-red-950/90 border border-red-400 text-[10px] font-mono-tactical font-black text-amber-200 tracking-widest uppercase shadow-[0_0_20px_rgba(239,68,68,0.6)]">
-            THERMAL OVERLOAD · SWEEP 180° TO MELT TARGETS
-          </div>
+          {!isCinemaAnimationPlaying && (
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 pointer-events-none px-3 py-1 rounded-full bg-red-950/90 border border-red-400 text-[10px] font-mono-tactical font-black text-amber-200 tracking-widest uppercase shadow-[0_0_20px_rgba(239,68,68,0.6)]">
+              THERMAL OVERLOAD · SWEEP 180° TO MELT TARGETS
+            </div>
+          )}
         </>
       )}
 
       {/* LOW HEALTH PULSING RED EDGE (<30 HP) */}
-      {health < 30 && !isThermalOverload && (
+      {health < 30 && !isThermalOverload && !isCinemaAnimationPlaying && (
         <div className="absolute inset-0 pointer-events-none z-10 border-[10px] border-red-600/45 shadow-[inset_0_0_65px_rgba(239,68,68,0.45)]" />
       )}
 
       {/* LIVE HUD EDIT MODE TOOLBAR & ALIGNMENT GRID */}
-      {isEditingHud && (
+      {isEditingHud && !isCinemaAnimationPlaying && (
         <>
           <div
             className="absolute inset-0 z-10 pointer-events-none"
@@ -1762,30 +2142,37 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </>
       )}
 
-      {/* LIVE IN-GAME CAMERA ZOOM & VIEWING POINT EDITOR */}
-      {isEditingZoom && (() => {
+      {/* LIVE IN-GAME SETTINGS, CAMERA VIEWPOINTS & CUSTOM TUNING DRAWER */}
+      {isEditingZoom && !isCinemaAnimationPlaying && (() => {
         const camZoom = localSettings.cameraZoom ?? DEFAULT_SETTINGS.cameraZoom ?? 1.0;
         const camFov = localSettings.cameraFov ?? DEFAULT_SETTINGS.cameraFov ?? 54;
         const camHeight = localSettings.cameraHeight ?? DEFAULT_SETTINGS.cameraHeight ?? 0.0;
         const camShoulder = localSettings.cameraShoulder ?? DEFAULT_SETTINGS.cameraShoulder ?? 0.0;
+        const camPitch = localSettings.cameraPitchOffset ?? DEFAULT_SETTINGS.cameraPitchOffset ?? 0;
+        const trackChance = localSettings.attackTrackingChance ?? 78;
+        const evadeDist = localSettings.dodgeEvadeDistance ?? 2.0;
+        const cinemaOn = localSettings.cinemaPunchVfx ?? true;
+        const cinemaScale = localSettings.cinemaPunchScale ?? 1.25;
         const distM = (2.15 * camZoom).toFixed(2);
+        const customPreset = localSettings.customCameraPreset;
 
         return (
           <div
-            className="absolute top-12 right-3 z-40 w-[92%] max-w-sm bg-zinc-950/92 border-2 border-amber-400 rounded px-3 py-2.5 shadow-2xl space-y-2.5 pointer-events-auto"
+            className="absolute top-12 right-3 z-40 w-[92%] max-w-sm bg-zinc-950/92 border-2 border-amber-400 rounded px-3 py-2.5 shadow-2xl space-y-2 pointer-events-auto"
             onClick={e => e.stopPropagation()}
             onTouchStart={e => e.stopPropagation()}
             onMouseDown={e => e.stopPropagation()}
             onWheel={e => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between gap-2">
+            {/* Header Bar */}
+            <div className="flex items-center justify-between gap-1.5">
               <div className="flex items-center space-x-1.5 min-w-0">
-                <ZoomIn className="w-4 h-4 text-amber-400 shrink-0" />
+                <Sliders className="w-4 h-4 text-amber-400 shrink-0" />
                 <span className="font-heading font-black text-xs text-white uppercase tracking-wider truncate">
-                  LIVE CAMERA ZOOM
+                  LIVE SETTINGS
                 </span>
-                <span className="text-[10px] font-mono-tactical text-amber-300 font-bold shrink-0">
-                  {camZoom.toFixed(2)}x · {camFov}°
+                <span className="text-[9px] font-mono-tactical text-amber-300 font-bold shrink-0">
+                  {camZoom.toFixed(2)}x · {trackChance}%
                 </span>
               </div>
 
@@ -1804,25 +2191,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 <button
                   onClick={() => {
                     soundEngine.playUIClick('tab');
-                    handleSettingsChange({
-                      ...localSettings,
-                      cameraZoom: 1.0,
-                      cameraFov: 54,
-                      cameraHeight: 0.0,
-                      cameraShoulder: 0.0,
-                    });
+                    setIsLiveMinimized(prev => !prev);
                   }}
-                  className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-700 hover:border-amber-400 text-[10px] font-mono-tactical text-zinc-300 flex items-center space-x-1"
+                  className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 hover:border-amber-400 text-zinc-300 flex items-center"
+                  title={isLiveMinimized ? 'Expand Live Settings' : 'Minimize Live Settings'}
                 >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>RESET</span>
+                  {isLiveMinimized ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
                 </button>
                 <button
                   onClick={() => {
                     soundEngine.playUIClick('select');
                     setIsEditingZoom(false);
                   }}
-                  className="px-2.5 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-black text-[10px] font-heading font-black uppercase flex items-center space-x-1"
+                  className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-black text-[10px] font-heading font-black uppercase flex items-center space-x-1"
                 >
                   <Check className="w-3 h-3 stroke-[3]" />
                   <span>DONE</span>
@@ -1830,166 +2211,502 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
             </div>
 
-            {/* Presets */}
-            <div className="grid grid-cols-4 gap-1">
-              {CAMERA_VIEWPOINT_PRESETS.map(preset => {
-                const isMatch =
-                  Math.abs(camZoom - preset.cameraZoom) < 0.03 &&
-                  Math.abs(camFov - preset.cameraFov) <= 1 &&
-                  Math.abs(camHeight - preset.cameraHeight) < 0.04 &&
-                  Math.abs(camShoulder - preset.cameraShoulder) < 0.04;
-                return (
-                  <button
-                    key={preset.id}
-                    onClick={() => {
-                      soundEngine.playUIClick('select');
-                      handleSettingsChange({
-                        ...localSettings,
-                        cameraZoom: preset.cameraZoom,
-                        cameraFov: preset.cameraFov,
-                        cameraHeight: preset.cameraHeight,
-                        cameraShoulder: preset.cameraShoulder,
-                      });
-                    }}
-                    className={`py-1 px-1 rounded text-[9px] font-mono-tactical uppercase border transition-all truncate ${
-                      isMatch
-                        ? 'bg-amber-500 text-black border-amber-300 font-black'
-                        : 'bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-amber-400'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Live Sliders Grid */}
-            <div className="space-y-1.5">
-              {/* Zoom Distance */}
-              <div className="flex items-center space-x-2 bg-zinc-900/90 border border-zinc-800 px-2 py-1 rounded">
-                <span className="text-[10px] font-mono-tactical text-amber-400 font-black shrink-0 min-w-[82px]">
-                  ZOOM {distM}m
-                </span>
-                <button
-                  onClick={() =>
-                    handleSettingsChange({
-                      ...localSettings,
-                      cameraZoom: Math.max(0.55, Number((camZoom - 0.06).toFixed(2))),
-                    })
-                  }
-                  className="w-6 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-white font-bold text-xs flex items-center justify-center shrink-0"
-                >
-                  -
-                </button>
-                <input
-                  type="range"
-                  min="0.55"
-                  max="2.2"
-                  step="0.02"
-                  value={camZoom}
-                  onChange={e =>
-                    handleSettingsChange({ ...localSettings, cameraZoom: parseFloat(e.target.value) })
-                  }
-                  className="flex-1 accent-amber-500 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
-                />
-                <button
-                  onClick={() =>
-                    handleSettingsChange({
-                      ...localSettings,
-                      cameraZoom: Math.min(2.2, Number((camZoom + 0.06).toFixed(2))),
-                    })
-                  }
-                  className="w-6 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-white font-bold text-xs flex items-center justify-center shrink-0"
-                >
-                  +
-                </button>
-              </div>
-
-              {/* FOV Lens */}
-              <div className="flex items-center space-x-2 bg-zinc-900/90 border border-zinc-800 px-2 py-1 rounded">
-                <span className="text-[10px] font-mono-tactical text-cyan-300 font-black shrink-0 min-w-[82px]">
-                  FOV {camFov}°
-                </span>
-                <button
-                  onClick={() =>
-                    handleSettingsChange({ ...localSettings, cameraFov: Math.max(40, camFov - 2) })
-                  }
-                  className="w-6 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-white font-bold text-xs flex items-center justify-center shrink-0"
-                >
-                  -
-                </button>
-                <input
-                  type="range"
-                  min="40"
-                  max="95"
-                  step="1"
-                  value={camFov}
-                  onChange={e =>
-                    handleSettingsChange({ ...localSettings, cameraFov: parseInt(e.target.value, 10) })
-                  }
-                  className="flex-1 accent-cyan-400 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
-                />
-                <button
-                  onClick={() =>
-                    handleSettingsChange({ ...localSettings, cameraFov: Math.min(95, camFov + 2) })
-                  }
-                  className="w-6 h-6 rounded bg-zinc-800 hover:bg-zinc-700 text-white font-bold text-xs flex items-center justify-center shrink-0"
-                >
-                  +
-                </button>
-              </div>
-
-              {/* Height & Shoulder side-by-side */}
-              <div className="grid grid-cols-2 gap-1.5">
-                <div className="bg-zinc-900/90 border border-zinc-800 px-2 py-1 rounded space-y-0.5">
-                  <div className="flex justify-between text-[9px] font-mono-tactical text-zinc-300">
-                    <span>HEIGHT</span>
-                    <span className="text-amber-300 font-bold">
-                      {camHeight >= 0 ? `+${camHeight.toFixed(2)}` : camHeight.toFixed(2)}m
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="-0.45"
-                    max="0.85"
-                    step="0.02"
-                    value={camHeight}
-                    onChange={e =>
-                      handleSettingsChange({ ...localSettings, cameraHeight: parseFloat(e.target.value) })
-                    }
-                    className="w-full accent-amber-500 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
-                  />
+            {!isLiveMinimized && (
+              <>
+                {/* 3 Live Tabs */}
+                <div className="grid grid-cols-3 gap-1">
+                  {[
+                    { id: 'camera' as const, label: 'VIEWPOINT', Icon: Eye },
+                    { id: 'combat' as const, label: 'COMBAT / VFX', Icon: Zap },
+                    { id: 'fx' as const, label: 'AUDIO / FX', Icon: Volume2 },
+                  ].map(tab => {
+                    const Icon = tab.Icon;
+                    const active = liveSettingsTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        onClick={() => {
+                          soundEngine.playUIClick('tab');
+                          setLiveSettingsTab(tab.id);
+                        }}
+                        className={`py-1 px-1.5 rounded text-[9px] font-mono-tactical uppercase border flex items-center justify-center space-x-1 transition-all ${
+                          active
+                            ? 'bg-amber-500 text-black border-amber-300 font-black'
+                            : 'bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-amber-400'
+                        }`}
+                      >
+                        <Icon className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{tab.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
 
-                <div className="bg-zinc-900/90 border border-zinc-800 px-2 py-1 rounded space-y-0.5">
-                  <div className="flex justify-between text-[9px] font-mono-tactical text-zinc-300">
-                    <span>SHOULDER</span>
-                    <span className="text-amber-300 font-bold">
-                      {Math.abs(camShoulder) < 0.02
-                        ? 'CTR'
-                        : camShoulder > 0
-                        ? `R+${camShoulder.toFixed(2)}`
-                        : `L${camShoulder.toFixed(2)}`}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="-0.85"
-                    max="0.85"
-                    step="0.02"
-                    value={camShoulder}
-                    onChange={e =>
-                      handleSettingsChange({ ...localSettings, cameraShoulder: parseFloat(e.target.value) })
-                    }
-                    className="w-full accent-amber-500 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
-                  />
-                </div>
-              </div>
-            </div>
+                {/* TAB 1: CAMERA VIEWPOINTS & CUSTOM ANGLE */}
+                {liveSettingsTab === 'camera' && (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-4 gap-1">
+                      {CAMERA_VIEWPOINT_PRESETS.map(preset => {
+                        const isMatch =
+                          Math.abs(camZoom - preset.cameraZoom) < 0.04 &&
+                          Math.abs(camFov - preset.cameraFov) <= 1 &&
+                          Math.abs(camHeight - preset.cameraHeight) < 0.08 &&
+                          Math.abs(camShoulder - preset.cameraShoulder) < 0.05 &&
+                          Math.abs(camPitch - preset.cameraPitchOffset) <= 2;
+                        return (
+                          <button
+                            key={preset.id}
+                            onClick={() => {
+                              soundEngine.playUIClick('select');
+                              handleSettingsChange({
+                                ...localSettings,
+                                cameraZoom: preset.cameraZoom,
+                                cameraFov: preset.cameraFov,
+                                cameraHeight: preset.cameraHeight,
+                                cameraShoulder: preset.cameraShoulder,
+                                cameraPitchOffset: preset.cameraPitchOffset,
+                              });
+                            }}
+                            className={`py-1 px-1 rounded text-[9px] font-mono-tactical uppercase border transition-all truncate ${
+                              isMatch
+                                ? 'bg-amber-500 text-black border-amber-300 font-black'
+                                : 'bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-amber-400'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
 
-            <p className="text-[9px] font-mono-tactical text-zinc-400 text-center">
-              Drag arena view outside this box to orbit &amp; preview · Scroll wheel zooms anytime
-            </p>
+                    {/* Save / Recall Custom Viewpoint + Reset */}
+                    <div className="grid grid-cols-3 gap-1">
+                      <button
+                        onClick={() => {
+                          soundEngine.playUIClick('select');
+                          handleSettingsChange({
+                            ...localSettings,
+                            customCameraPreset: {
+                              cameraZoom: camZoom,
+                              cameraFov: camFov,
+                              cameraHeight: camHeight,
+                              cameraShoulder: camShoulder,
+                              cameraPitchOffset: camPitch,
+                            },
+                          });
+                        }}
+                        className="py-1 px-1.5 rounded bg-emerald-950/90 border border-emerald-500/70 hover:border-emerald-300 text-emerald-300 text-[9px] font-mono-tactical font-bold uppercase truncate"
+                      >
+                        SAVE CUSTOM
+                      </button>
+                      <button
+                        disabled={!customPreset}
+                        onClick={() => {
+                          if (!customPreset) return;
+                          soundEngine.playUIClick('select');
+                          handleSettingsChange({
+                            ...localSettings,
+                            ...customPreset,
+                          });
+                        }}
+                        className={`py-1 px-1.5 rounded border text-[9px] font-mono-tactical font-bold uppercase truncate ${
+                          customPreset
+                            ? 'bg-cyan-950/90 border-cyan-500/70 hover:border-cyan-300 text-cyan-300'
+                            : 'bg-zinc-900/60 border-zinc-800 text-zinc-600 cursor-not-allowed'
+                        }`}
+                      >
+                        {customPreset ? 'MY CUSTOM' : 'NO CUSTOM'}
+                      </button>
+                      <button
+                        onClick={() => {
+                          soundEngine.playUIClick('tab');
+                          handleSettingsChange({
+                            ...localSettings,
+                            cameraZoom: 1.0,
+                            cameraFov: 54,
+                            cameraHeight: 0.0,
+                            cameraShoulder: 0.0,
+                            cameraPitchOffset: 0,
+                          });
+                        }}
+                        className="py-1 px-1.5 rounded bg-zinc-900 border border-zinc-700 hover:border-amber-400 text-[9px] font-mono-tactical text-zinc-300 flex items-center justify-center space-x-1"
+                      >
+                        <RotateCcw className="w-2.5 h-2.5" />
+                        <span>RESET</span>
+                      </button>
+                    </div>
+
+                    {/* Sliders */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center space-x-2 bg-zinc-900/90 border border-zinc-800 px-2 py-1 rounded">
+                        <span className="text-[10px] font-mono-tactical text-amber-400 font-black shrink-0 min-w-[78px]">
+                          ZOOM {distM}m
+                        </span>
+                        <input
+                          type="range"
+                          min="0.55"
+                          max="3.2"
+                          step="0.05"
+                          value={camZoom}
+                          onChange={e =>
+                            handleSettingsChange({ ...localSettings, cameraZoom: parseFloat(e.target.value) })
+                          }
+                          className="flex-1 accent-amber-500 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="flex items-center space-x-2 bg-zinc-900/90 border border-zinc-800 px-2 py-1 rounded">
+                        <span className="text-[10px] font-mono-tactical text-cyan-300 font-black shrink-0 min-w-[78px]">
+                          FOV {camFov}°
+                        </span>
+                        <input
+                          type="range"
+                          min="40"
+                          max="95"
+                          step="1"
+                          value={camFov}
+                          onChange={e =>
+                            handleSettingsChange({ ...localSettings, cameraFov: parseInt(e.target.value, 10) })
+                          }
+                          className="flex-1 accent-cyan-400 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <div className="bg-zinc-900/90 border border-zinc-800 px-2 py-1 rounded space-y-0.5">
+                          <div className="flex justify-between text-[9px] font-mono-tactical text-zinc-300">
+                            <span>HEIGHT (UP)</span>
+                            <span className="text-amber-300 font-bold">
+                              {camHeight >= 0 ? `+${camHeight.toFixed(1)}` : camHeight.toFixed(1)}m
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min="-0.6"
+                            max="10.0"
+                            step="0.1"
+                            value={camHeight}
+                            onChange={e =>
+                              handleSettingsChange({ ...localSettings, cameraHeight: parseFloat(e.target.value) })
+                            }
+                            className="w-full accent-amber-500 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
+                          />
+                        </div>
+
+                        <div className="bg-zinc-900/90 border border-zinc-800 px-2 py-1 rounded space-y-0.5">
+                          <div className="flex justify-between text-[9px] font-mono-tactical text-zinc-300">
+                            <span>SHOULDER</span>
+                            <span className="text-amber-300 font-bold">
+                              {Math.abs(camShoulder) < 0.02
+                                ? 'CTR'
+                                : camShoulder > 0
+                                ? `R+${camShoulder.toFixed(2)}`
+                                : `L${camShoulder.toFixed(2)}`}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min="-0.95"
+                            max="0.95"
+                            step="0.05"
+                            value={camShoulder}
+                            onChange={e =>
+                              handleSettingsChange({ ...localSettings, cameraShoulder: parseFloat(e.target.value) })
+                            }
+                            className="w-full accent-amber-500 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center space-x-2 bg-zinc-900/90 border border-zinc-800 px-2 py-1 rounded">
+                        <span className="text-[10px] font-mono-tactical text-fuchsia-300 font-black shrink-0 min-w-[78px]">
+                          TILT {camPitch >= 0 ? `+${camPitch}°` : `${camPitch}°`}
+                        </span>
+                        <input
+                          type="range"
+                          min="-65"
+                          max="25"
+                          step="1"
+                          value={camPitch}
+                          onChange={e =>
+                            handleSettingsChange({
+                              ...localSettings,
+                              cameraPitchOffset: parseInt(e.target.value, 10),
+                            })
+                          }
+                          className="flex-1 accent-fuchsia-400 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 2: CUSTOM COMBAT HOMING & CINEMA PUNCH VFX */}
+                {liveSettingsTab === 'combat' && (
+                  <div className="space-y-2">
+                    <div className="bg-zinc-900/90 border border-zinc-800 px-2.5 py-1.5 rounded space-y-1">
+                      <div className="flex items-center justify-between text-[10px] font-mono-tactical">
+                        <span className="text-amber-400 font-black">ATTACK TRACKING CHANCE</span>
+                        <span className="text-white font-black">{trackChance}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="25"
+                        max="100"
+                        step="1"
+                        value={trackChance}
+                        onChange={e =>
+                          handleSettingsChange({
+                            ...localSettings,
+                            attackTrackingChance: parseInt(e.target.value, 10),
+                          })
+                        }
+                        className="w-full accent-amber-500 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
+                      />
+                      <div className="grid grid-cols-3 gap-1 pt-0.5">
+                        {[43, 78, 100].map(pct => (
+                          <button
+                            key={pct}
+                            onClick={() => {
+                              soundEngine.playUIClick('tab');
+                              handleSettingsChange({ ...localSettings, attackTrackingChance: pct });
+                            }}
+                            className={`py-0.5 rounded text-[9px] font-mono-tactical border ${
+                              trackChance === pct
+                                ? 'bg-amber-500 text-black border-amber-300 font-black'
+                                : 'bg-zinc-950 text-zinc-300 border-zinc-700 hover:border-amber-400'
+                            }`}
+                          >
+                            {pct}% {pct === 78 ? '(HERO)' : ''}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="bg-zinc-900/90 border border-zinc-800 px-2.5 py-1.5 rounded space-y-1">
+                      <div className="flex items-center justify-between text-[10px] font-mono-tactical">
+                        <span className="text-cyan-300 font-black">SLIDE / EVADE DISTANCE</span>
+                        <span className="text-white font-black">{evadeDist.toFixed(1)}m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.8"
+                        max="4.0"
+                        step="0.1"
+                        value={evadeDist}
+                        onChange={e =>
+                          handleSettingsChange({
+                            ...localSettings,
+                            dodgeEvadeDistance: parseFloat(e.target.value),
+                          })
+                        }
+                        className="w-full accent-cyan-400 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between bg-zinc-900/90 border border-zinc-800 px-2.5 py-1.5 rounded">
+                      <div>
+                        <div className="text-[10px] font-mono-tactical text-white font-bold">
+                          CINEMA 3D PUNCHES &amp; MIST
+                        </div>
+                        <div className="text-[9px] font-mono-tactical text-zinc-400">
+                          Visible flying fists, Mach waves &amp; smoke
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => {
+                          soundEngine.playUIClick('select');
+                          handleSettingsChange({ ...localSettings, cinemaPunchVfx: !cinemaOn });
+                        }}
+                        className={`px-2.5 py-1 rounded text-[10px] font-mono-tactical font-black border ${
+                          cinemaOn
+                            ? 'bg-emerald-500 text-black border-emerald-300'
+                            : 'bg-zinc-800 text-zinc-400 border-zinc-700'
+                        }`}
+                      >
+                        {cinemaOn ? 'ON' : 'OFF'}
+                      </button>
+                    </div>
+
+                    <div className="bg-zinc-900/90 border border-zinc-800 px-2.5 py-1.5 rounded space-y-1">
+                      <div className="flex items-center justify-between text-[10px] font-mono-tactical">
+                        <span className="text-amber-300 font-black">3D FIST &amp; WAVE SCALE</span>
+                        <span className="text-white font-black">{cinemaScale.toFixed(2)}x</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.75"
+                        max="1.8"
+                        step="0.05"
+                        value={cinemaScale}
+                        onChange={e =>
+                          handleSettingsChange({
+                            ...localSettings,
+                            cinemaPunchScale: parseFloat(e.target.value),
+                          })
+                        }
+                        className="w-full accent-amber-500 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 3: LIVE AUDIO, GRAPHICS & AIM SENSITIVITY */}
+                {liveSettingsTab === 'fx' && (
+                  <div className="space-y-2">
+                    <div className="bg-zinc-900/90 border border-zinc-800 px-2.5 py-1.5 rounded space-y-1">
+                      <div className="flex justify-between text-[10px] font-mono-tactical">
+                        <span className="text-amber-400 font-black">AIM SENSITIVITY</span>
+                        <span className="text-white font-black">
+                          {localSettings.touchSensitivity.toFixed(2)}x
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.4"
+                        max="2.5"
+                        step="0.05"
+                        value={localSettings.touchSensitivity}
+                        onChange={e =>
+                          handleSettingsChange({
+                            ...localSettings,
+                            touchSensitivity: parseFloat(e.target.value),
+                          })
+                        }
+                        className="w-full accent-amber-500 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <div className="bg-zinc-900/90 border border-zinc-800 px-2 py-1 rounded space-y-0.5">
+                        <div className="flex justify-between text-[9px] font-mono-tactical text-zinc-300">
+                          <span>SFX VOL</span>
+                          <span className="text-cyan-300 font-bold">
+                            {Math.round(localSettings.sfxVolume * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0"
+                          max="1"
+                          step="0.05"
+                          value={localSettings.sfxVolume}
+                          onChange={e =>
+                            handleSettingsChange({ ...localSettings, sfxVolume: parseFloat(e.target.value) })
+                          }
+                          className="w-full accent-cyan-400 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="bg-zinc-900/90 border border-zinc-800 px-2 py-1 rounded space-y-0.5">
+                        <div className="flex justify-between text-[9px] font-mono-tactical text-zinc-300">
+                          <span>MUSIC VOL</span>
+                          <span className="text-cyan-300 font-bold">
+                            {Math.round(localSettings.musicVolume * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0"
+                          max="1"
+                          step="0.05"
+                          value={localSettings.musicVolume}
+                          onChange={e =>
+                            handleSettingsChange({ ...localSettings, musicVolume: parseFloat(e.target.value) })
+                          }
+                          className="w-full accent-cyan-400 h-1.5 bg-zinc-800 rounded-lg cursor-pointer"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Live Battle Soundtrack Theme */}
+                    <div className="bg-zinc-900/90 border border-zinc-800 px-2 py-1.5 rounded space-y-1">
+                      <div className="flex items-center justify-between text-[9px] font-mono-tactical text-zinc-300">
+                        <span className="text-amber-400 font-black">ARENA MUSIC THEME</span>
+                        <span className="text-zinc-400 uppercase">{localSettings.musicTrack ?? 'auto'}</span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {[
+                          { id: 'auto' as const, label: 'AUTO' },
+                          { id: 'heroic_clash' as const, label: 'HEROIC' },
+                          { id: 'cyber_rush' as const, label: 'CYBER' },
+                          { id: 'cosmic_overture' as const, label: 'COSMIC' },
+                        ].map(tr => {
+                          const active = (localSettings.musicTrack ?? 'auto') === tr.id;
+                          return (
+                            <button
+                              key={tr.id}
+                              onClick={() => {
+                                soundEngine.playUIClick('tab');
+                                handleSettingsChange({ ...localSettings, musicTrack: tr.id });
+                              }}
+                              className={`py-1 rounded text-[9px] font-mono-tactical border ${
+                                active
+                                  ? 'bg-amber-500 text-black border-amber-300 font-black'
+                                  : 'bg-zinc-950 text-zinc-300 border-zinc-700 hover:border-amber-400'
+                              }`}
+                            >
+                              {tr.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        onClick={() => {
+                          soundEngine.playUIClick('tab');
+                          handleSettingsChange({
+                            ...localSettings,
+                            ultimateVoices: !(localSettings.ultimateVoices ?? true),
+                          });
+                        }}
+                        className={`py-1.5 px-1.5 rounded text-[9px] font-mono-tactical font-bold border ${
+                          (localSettings.ultimateVoices ?? true)
+                            ? 'bg-cyan-950/90 border-cyan-400 text-cyan-300'
+                            : 'bg-zinc-900 border-zinc-700 text-zinc-400'
+                        }`}
+                      >
+                        ULT VOICES: {(localSettings.ultimateVoices ?? true) ? 'ON' : 'OFF'}
+                      </button>
+
+                      <button
+                        onClick={() => {
+                          soundEngine.playUIClick('tab');
+                          handleSettingsChange({ ...localSettings, shadows: !localSettings.shadows });
+                        }}
+                        className={`py-1.5 px-1.5 rounded text-[9px] font-mono-tactical font-bold border ${
+                          localSettings.shadows
+                            ? 'bg-emerald-950/90 border-emerald-400 text-emerald-300'
+                            : 'bg-zinc-900 border-zinc-700 text-zinc-400'
+                        }`}
+                      >
+                        SHADOWS: {localSettings.shadows ? 'ON' : 'OFF'}
+                      </button>
+
+                      <button
+                        onClick={() => {
+                          soundEngine.playUIClick('tab');
+                          handleSettingsChange({ ...localSettings, bloom: !localSettings.bloom });
+                        }}
+                        className={`py-1.5 px-1.5 rounded text-[9px] font-mono-tactical font-bold border ${
+                          localSettings.bloom
+                            ? 'bg-amber-950/90 border-amber-400 text-amber-300'
+                            : 'bg-zinc-900 border-zinc-700 text-zinc-400'
+                        }`}
+                      >
+                        GLOW: {localSettings.bloom ? 'ON' : 'OFF'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <p className="text-[9px] font-mono-tactical text-zinc-400 text-center">
+                  Drag arena outside to preview · Updates live in battle · Wheel zooms 0.55x–3.2x
+                </p>
+              </>
+            )}
           </div>
         );
       })()}
@@ -1998,8 +2715,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {/* 1. MINIMAP RADAR + HEALTH / STAGGER BAR (MOVABLE & RESIZABLE)          */}
       {/* ===================================================================== */}
       <div
-        className={`absolute z-20 flex flex-col space-y-1 origin-center transition-transform duration-75 ${
-          isEditingHud
+        className={`absolute z-20 flex flex-col space-y-1 origin-center transition-all duration-150 ${
+          isCinemaAnimationPlaying ? 'opacity-0 scale-95 pointer-events-none' : 'opacity-100'
+        } ${
+          isEditingHud && !isCinemaAnimationPlaying
             ? `pointer-events-auto cursor-grab active:cursor-grabbing p-1 rounded border-2 ${
                 editingSlot === 'minimap' ? 'border-amber-400 bg-amber-500/15' : 'border-white/50 bg-black/40'
               }`
@@ -2065,7 +2784,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <span className={health < 30 ? 'text-red-400 font-black' : 'text-emerald-400 font-bold'}>
               HP {Math.max(0, health)}
             </span>
-            <span className="text-amber-400 font-bold">{engine.kills}/25</span>
+            <span className="text-amber-400 font-bold">
+              {engine.kills}/{engine.getKillGoal()}
+            </span>
           </div>
           <div className="h-1 w-full bg-zinc-900 rounded-xs overflow-hidden flex">
             <div
@@ -2113,26 +2834,77 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {/* 2. TOP-RIGHT: SETTINGS + LIVE HUD EDIT + UTILITY BUTTONS               */}
       {/* ===================================================================== */}
       <div
-        className="absolute top-3 right-3 z-20 flex flex-col items-end space-y-1.5 pointer-events-auto"
+        className={`absolute top-3 right-3 z-20 flex flex-col items-end space-y-1.5 transition-all duration-150 ${
+          isCinemaAnimationPlaying || isFocusHideActive
+            ? 'opacity-0 scale-95 pointer-events-none'
+            : 'opacity-100 scale-100 pointer-events-auto'
+        }`}
         onClick={e => e.stopPropagation()}
         onTouchStart={e => e.stopPropagation()}
       >
         <div className="flex items-center space-x-1.5">
+          {isTrainingMode && (
+            <button
+              onClick={() => {
+                soundEngine.playUIClick('tab');
+                setShowTrainingGuide(prev => !prev);
+              }}
+              className={`h-7 sm:h-8 px-2.5 rounded-xs border text-[10px] font-mono-tactical uppercase flex items-center space-x-1 shadow active:scale-95 transition-all ${
+                showTrainingGuide
+                  ? 'bg-emerald-500 border-emerald-300 text-black font-black'
+                  : 'bg-emerald-950/90 border-emerald-500/70 hover:border-emerald-300 text-emerald-300 font-bold'
+              }`}
+              title="Toggle Training Center Stage & Options Guide"
+            >
+              <GraduationCap className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">TRAINING {trainingStage}/4</span>
+            </button>
+          )}
+
           <button
             onClick={() => {
               soundEngine.playUIClick('tab');
               setIsEditingHud(false);
-              setIsEditingZoom(prev => !prev);
+              if (isEditingZoom && liveSettingsTab === 'camera') {
+                setIsEditingZoom(false);
+              } else {
+                setLiveSettingsTab('camera');
+                setIsLiveMinimized(false);
+                setIsEditingZoom(true);
+              }
             }}
             className={`h-7 sm:h-8 px-2 rounded-xs border text-[10px] font-mono-tactical uppercase flex items-center space-x-1 shadow active:scale-95 transition-all ${
-              isEditingZoom
+              isEditingZoom && liveSettingsTab === 'camera'
                 ? 'bg-amber-500 border-amber-300 text-black font-black'
                 : 'bg-zinc-900/80 border-zinc-600/70 hover:border-amber-400 text-amber-300'
             }`}
-            title="Edit Camera Zoom & Viewing Point Live [Z]"
+            title="Edit Camera Zoom & Viewpoints Live [Z]"
           >
             <ZoomIn className="w-3 h-3" />
-            <span className="hidden sm:inline">ZOOM</span>
+            <span className="hidden sm:inline">VIEW</span>
+          </button>
+
+          <button
+            onClick={() => {
+              soundEngine.playUIClick('tab');
+              setIsEditingHud(false);
+              if (isEditingZoom && liveSettingsTab === 'combat') {
+                setIsEditingZoom(false);
+              } else {
+                setLiveSettingsTab('combat');
+                setIsLiveMinimized(false);
+                setIsEditingZoom(true);
+              }
+            }}
+            className={`h-7 sm:h-8 px-2 rounded-xs border text-[10px] font-mono-tactical uppercase flex items-center space-x-1 shadow active:scale-95 transition-all ${
+              isEditingZoom && liveSettingsTab === 'combat'
+                ? 'bg-emerald-500 border-emerald-300 text-black font-black'
+                : 'bg-zinc-900/80 border-zinc-600/70 hover:border-emerald-400 text-emerald-300'
+            }`}
+            title="Live Settings (Viewpoints, Homing 78%, Cinema VFX, Audio)"
+          >
+            <Sliders className="w-3 h-3" />
+            <span className="hidden sm:inline">LIVE</span>
           </button>
 
           <button
@@ -2225,7 +2997,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       </div>
 
       {/* QUICK COMMS POPUP */}
-      {showCommsMenu && (
+      {showCommsMenu && !isCinemaAnimationPlaying && (
         <div
           className="absolute top-12 right-4 z-40 bg-zinc-950/95 border border-amber-500/80 p-3 rounded-lg shadow-2xl space-y-1.5 w-52 pointer-events-auto"
           onClick={e => e.stopPropagation()}
@@ -2253,42 +3025,691 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               {com.label}
             </button>
           ))}
+          <div className="pt-1.5 mt-1 border-t border-zinc-800 flex items-center space-x-1">
+            <input
+              type="text"
+              placeholder="Send message..."
+              value={customChatText}
+              onChange={e => setCustomChatText(e.target.value)}
+              onKeyDown={e => {
+                e.stopPropagation();
+                if (e.key === 'Enter') sendCustomChat();
+              }}
+              className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-[11px] text-white placeholder-zinc-500 outline-none focus:border-amber-400 select-text"
+            />
+            <button
+              onClick={sendCustomChat}
+              className="p-1.5 rounded bg-amber-500 text-black hover:bg-amber-400 active:scale-95 shrink-0"
+              title="Send message"
+            >
+              <Send className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* COMPACT MIDDLE-RIGHT ENEMY LIFE BAR POP-UP (SHOWS ONLY ON HIT) */}
+      {duelOpponent && enemyBarVisible && !isCinemaAnimationPlaying && !showSettings && !endMatchStats && (() => {
+        const enemyMaxHp = Math.max(1, duelOpponent.maxHealth || 100);
+        const enemyHpPct = Math.max(0, Math.min(100, Math.round((duelOpponent.health / enemyMaxHp) * 100)));
+        const enemyUltPct = Math.max(0, Math.min(100, Math.round(duelOpponent.ultCharge)));
+        return (
+          <div
+            className="absolute right-2 sm:right-4 top-[40%] sm:top-[42%] -translate-y-1/2 z-30 pointer-events-none select-none w-[150px] sm:w-[178px] transition-opacity duration-200"
+            aria-live="polite"
+          >
+            <div className="bg-zinc-950/85 backdrop-blur-sm border border-red-500/60 rounded-md px-2.5 py-1.5 shadow-lg space-y-1">
+              <div className="flex items-center justify-between gap-1.5 text-[9px] sm:text-[10px] font-mono-tactical font-bold uppercase tracking-wider">
+                <span className="text-zinc-100 truncate">
+                  {duelOpponent.name}
+                </span>
+                <span className="text-red-400 font-black tabular-nums shrink-0">
+                  {enemyHpPct}%
+                </span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-zinc-900 border border-red-500/30 overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-red-600 via-red-500 to-rose-400 transition-all duration-100"
+                  style={{ width: `${enemyHpPct}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-1.5 text-[8px] font-mono-tactical uppercase">
+                <div className="flex-1 h-1 rounded-full bg-zinc-900 border border-amber-400/25 overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-100 ${
+                      duelOpponent.ultWindowActive
+                        ? 'bg-red-500 animate-pulse'
+                        : 'bg-amber-400'
+                    }`}
+                    style={{ width: `${enemyUltPct}%` }}
+                  />
+                </div>
+                <span
+                  className={`font-black tracking-wide tabular-nums shrink-0 ${
+                    duelOpponent.ultWindowActive ? 'text-amber-300 animate-pulse' : 'text-amber-400/90'
+                  }`}
+                >
+                  {duelOpponent.ultWindowActive ? 'CLASH [Q]' : `ULT ${enemyUltPct}%`}
+                </span>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* SLEEK TOP-CENTER GOLDEN KILL CALLOUT (KILLER — ◈ — VICTIM ONLY) */}
+      {killScorePopup && !showSettings && !endMatchStats && !isCinemaAnimationPlaying && (
+        <div
+          key={killScorePopup.id}
+          className="absolute top-12 sm:top-14 left-1/2 z-30 pointer-events-none select-none flex items-center justify-center max-w-[92vw] animate-golden-kill-callout"
+          aria-live="polite"
+        >
+          <div className="flex items-center space-x-2.5 sm:space-x-3.5 px-2">
+            {/* Killer Name */}
+            <span
+              className={`font-heading font-black uppercase tracking-[0.14em] text-sm sm:text-lg md:text-xl whitespace-nowrap truncate max-w-[38vw] ${
+                killScorePopup.killerIsPlayer ? 'golden-kill-text-bright' : 'golden-kill-text'
+              }`}
+            >
+              {killScorePopup.killerName}
+            </span>
+
+            {/* Thin Ornamental Golden Emblem Divider */}
+            <span className="flex items-center shrink-0" aria-hidden="true">
+              <span className="w-6 sm:w-10 h-[1px] bg-gradient-to-r from-transparent via-amber-300 to-amber-400 shadow-[0_0_8px_rgba(245,197,66,0.65)]" />
+              <span className="mx-1.5 w-2 h-2 sm:w-2.5 sm:h-2.5 rotate-45 border border-amber-200 bg-gradient-to-br from-amber-100 via-amber-400 to-amber-600 shadow-[0_0_10px_rgba(250,204,21,0.8)]" />
+              <span className="w-6 sm:w-10 h-[1px] bg-gradient-to-l from-transparent via-amber-300 to-amber-400 shadow-[0_0_8px_rgba(245,197,66,0.65)]" />
+            </span>
+
+            {/* Victim Name */}
+            <span
+              className={`font-heading font-bold uppercase tracking-[0.14em] text-sm sm:text-lg md:text-xl whitespace-nowrap truncate max-w-[38vw] ${
+                killScorePopup.victimIsPlayer ? 'golden-kill-text-muted' : 'golden-kill-text'
+              }`}
+            >
+              {killScorePopup.victimName}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* TRAINING CENTER LIVE SELF-REPAIR & ZERO-INJURY EVENT BANNER */}
+      {isTrainingMode && trainingBannerEvent && !isCinemaAnimationPlaying && (
+        <div className="absolute top-12 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-3.5 py-1.5 rounded bg-emerald-950/95 border border-emerald-400/80 text-emerald-200 text-[10px] sm:text-xs font-mono-tactical font-black uppercase tracking-wider shadow-[0_0_24px_rgba(16,185,129,0.45)] flex items-center space-x-2">
+          <Shield className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span>{trainingBannerEvent}</span>
+        </div>
+      )}
+
+      {/* TRAINING CENTER STAGED GUIDE & ALL-OPTIONS EXPLORER (FROM CONTROLS TO GRAPHICS) */}
+      {isTrainingMode && showTrainingGuide && !showSettings && !isEditingHud && !isEditingZoom && !endMatchStats && !isCinemaAnimationPlaying && (
+        <div
+          className="absolute top-12 right-3 z-30 w-[92%] max-w-md bg-zinc-950/92 border-2 border-emerald-400/80 rounded-lg shadow-[0_12px_40px_rgba(0,0,0,0.85)] backdrop-blur-md overflow-hidden pointer-events-auto"
+          onClick={e => e.stopPropagation()}
+          onTouchStart={e => e.stopPropagation()}
+          onMouseDown={e => e.stopPropagation()}
+          onWheel={e => e.stopPropagation()}
+        >
+          {/* Header & Stage Stepper */}
+          <div className="px-3 py-2 bg-gradient-to-r from-emerald-950/90 via-zinc-900 to-cyan-950/80 border-b border-zinc-800 flex items-center justify-between gap-2">
+            <div className="flex items-center space-x-2 min-w-0">
+              <GraduationCap className="w-4 h-4 text-emerald-400 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[9px] font-mono-tactical text-emerald-300 font-bold uppercase tracking-widest">
+                  TRAINING CENTER · ZERO INJURY · SELF-REPAIRING ARENA
+                </div>
+                <div className="text-xs font-heading font-black text-white uppercase truncate">
+                  Stage {trainingStage} of 4 ·{' '}
+                  {trainingStage === 1
+                    ? 'Controls & Button Resizing'
+                    : trainingStage === 2
+                    ? 'Inspect All Game Options'
+                    : trainingStage === 3
+                    ? 'Test Shield & Self-Repair'
+                    : 'Final Stage Clearance'}
+                </div>
+              </div>
+            </div>
+            <button
+              onClick={() => {
+                soundEngine.playUIClick('tab');
+                setShowTrainingGuide(false);
+              }}
+              className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-700 hover:border-emerald-400 text-[10px] font-mono-tactical text-zinc-300 shrink-0"
+            >
+              HIDE
+            </button>
+          </div>
+
+          {/* Interactive 4-Stage Navigation */}
+          <div className="grid grid-cols-4 gap-1 px-2.5 pt-2 bg-zinc-950">
+            {([1, 2, 3, 4] as const).map(stageNum => (
+              <button
+                key={stageNum}
+                onClick={() => {
+                  soundEngine.playUIClick('tab');
+                  setTrainingStage(stageNum);
+                }}
+                className={`py-1 px-1 rounded text-[9px] font-mono-tactical font-bold uppercase border transition-all ${
+                  trainingStage === stageNum
+                    ? 'bg-emerald-500 text-black border-emerald-300 font-black'
+                    : trainingStage > stageNum
+                    ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/60'
+                    : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:border-zinc-600'
+                }`}
+              >
+                STAGE {stageNum}
+              </button>
+            ))}
+          </div>
+
+          <div className="p-2.5 space-y-2 max-h-[58vh] overflow-y-auto">
+            {/* Stage Summary Banner */}
+            {trainingStage === 1 && (
+              <div className="p-2 rounded bg-zinc-900/90 border border-emerald-500/40 text-[11px] text-zinc-200 space-y-1">
+                <div className="font-heading font-black text-emerald-300 uppercase text-xs">
+                  Stage 1 · Movement, Firing &amp; Resizing Controls
+                </div>
+                <p className="text-[10px] text-zinc-300 leading-relaxed">
+                  Use the bottom-left joystick (or <strong className="text-white">WASD</strong>) to move, hold the Attack button to aim &amp; fire, and open <strong className="text-amber-300">Controls &amp; Size</strong> below to resize any button between <strong className="text-white">60% and 150%</strong>.
+                </p>
+              </div>
+            )}
+
+            {trainingStage === 2 && (
+              <div className="p-2 rounded bg-zinc-900/90 border border-cyan-500/40 text-[11px] text-zinc-200 space-y-1">
+                <div className="font-heading font-black text-cyan-300 uppercase text-xs">
+                  Stage 2 · Open Any Option for Step-by-Step Instructions
+                </div>
+                <p className="text-[10px] text-zinc-300 leading-relaxed">
+                  Tap any option below from <strong className="text-white">Controls</strong> to <strong className="text-white">Graphics</strong> to read what to do and adjust it live right here ({Object.keys(inspectedOptions).length}/5 explored).
+                </p>
+              </div>
+            )}
+
+            {trainingStage === 3 && (
+              <div className="p-2 rounded bg-zinc-900/90 border border-amber-500/40 text-[11px] text-zinc-200 space-y-1.5">
+                <div className="font-heading font-black text-amber-300 uppercase text-xs">
+                  Stage 3 · Zero-Injury Combat &amp; Self-Repairing Arena
+                </div>
+                <p className="text-[10px] text-zinc-300 leading-relaxed">
+                  Walk near enemies or fire explosive powers at trees and terrain. Enemies cannot hurt you (<strong className="text-emerald-300">0 DMG taken</strong>), and damaged ground &amp; trees heal automatically.
+                </p>
+                <div className="grid grid-cols-2 gap-1.5 pt-0.5 text-[10px] font-mono-tactical">
+                  <div className="px-2 py-1 rounded bg-emerald-950/70 border border-emerald-600/50 flex items-center justify-between">
+                    <span className="text-emerald-300">HITS SHIELDED</span>
+                    <span className="font-black text-white">{deflectedHits}</span>
+                  </div>
+                  <div className="px-2 py-1 rounded bg-cyan-950/70 border border-cyan-600/50 flex items-center justify-between">
+                    <span className="text-cyan-300">WORLD REPAIRS</span>
+                    <span className="font-black text-white">{repairedEvents}</span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {trainingStage === 4 && (
+              <div className="p-2.5 rounded bg-gradient-to-br from-emerald-950/80 via-zinc-900 to-amber-950/60 border border-emerald-400/60 text-[11px] text-zinc-200 space-y-2">
+                <div className="font-heading font-black text-amber-300 uppercase text-xs flex items-center space-x-1.5">
+                  <Wrench className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Final Stage · Ready for Real Arena Combat</span>
+                </div>
+                <p className="text-[10px] text-zinc-300 leading-relaxed">
+                  You have explored HUD control resizing, Camera Zoom, Audio, Graphics, and the self-repairing Training World. Tap below to complete the final stage!
+                </p>
+                <button
+                  onClick={() => {
+                    soundEngine.playUIClick('select');
+                    soundEngine.playQuickComms('Stage Cleared! Training Complete!');
+                    onCompleteTraining?.();
+                    setShowTrainingGuide(false);
+                    setShowTrainingCompleteAnim(true);
+                    if (trainingCompleteTimerRef.current !== null) {
+                      window.clearTimeout(trainingCompleteTimerRef.current);
+                    }
+                    trainingCompleteTimerRef.current = window.setTimeout(() => {
+                      setShowTrainingCompleteAnim(false);
+                      trainingCompleteTimerRef.current = null;
+                    }, 2850);
+                  }}
+                  className="w-full py-2 rounded bg-gradient-to-r from-emerald-400 via-emerald-500 to-cyan-400 text-black font-heading font-black text-xs uppercase tracking-wider shadow-lg hover:brightness-110 active:scale-95 transition-all"
+                >
+                  COMPLETE FINAL STAGE
+                </button>
+              </div>
+            )}
+
+            {/* All Options Interactive Guide Accordion (Controls -> Graphics) */}
+            <div className="space-y-1">
+              <div className="text-[9px] font-mono-tactical text-zinc-400 uppercase tracking-widest px-0.5">
+                TAP ANY OPTION TO VIEW INSTRUCTIONS &amp; ADJUST LIVE
+              </div>
+
+              {/* 1. CONTROLS & BUTTON SIZE */}
+              <div className="rounded border border-zinc-800 bg-zinc-900/75 overflow-hidden">
+                <button
+                  onClick={() => {
+                    soundEngine.playUIClick('tab');
+                    setOpenOptionSection(prev => (prev === 'controls' ? null : 'controls'));
+                    setInspectedOptions(prev => ({ ...prev, controls: true }));
+                  }}
+                  className="w-full px-2.5 py-1.5 flex items-center justify-between text-left hover:bg-zinc-800/70"
+                >
+                  <div className="flex items-center space-x-2">
+                    <Sliders className="w-3.5 h-3.5 text-amber-400" />
+                    <span className="text-[11px] font-heading font-bold uppercase text-white">
+                      1. Controls &amp; Button Size
+                    </span>
+                  </div>
+                  <div className="flex items-center space-x-1.5">
+                    {inspectedOptions.controls && <Check className="w-3 h-3 text-emerald-400" />}
+                    {openOptionSection === 'controls' ? (
+                      <ChevronUp className="w-3.5 h-3.5 text-zinc-400" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+                    )}
+                  </div>
+                </button>
+                {openOptionSection === 'controls' && (
+                  <div className="px-2.5 pb-2.5 pt-1 border-t border-zinc-800/80 space-y-2 text-[10px]">
+                    <div className="p-1.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-200 leading-relaxed">
+                      <strong>What To Do (How to Change Size of Options/Controls):</strong> Tap{' '}
+                      <strong className="text-white">LIVE HUD RESIZE</strong> (or HUD EDIT at top-right), tap any HUD section (Attack, Skills, Joystick, Power-Up, Minimap), drag it anywhere on screen, and use the <strong className="text-white">SIZE slider (60%–150%)</strong> or quick slider below.
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex justify-between font-mono-tactical text-zinc-300">
+                        <span>ATTACK WHEEL SIZE</span>
+                        <span className="text-amber-300 font-bold">
+                          {Math.round(hudLayout.actionWheel.scale * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.6"
+                        max="1.5"
+                        step="0.05"
+                        value={hudLayout.actionWheel.scale}
+                        onChange={e => updateHudSlot('actionWheel', { scale: parseFloat(e.target.value) })}
+                        className="w-full accent-amber-500 h-1.5 bg-zinc-800 rounded cursor-pointer"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex justify-between font-mono-tactical text-zinc-300">
+                        <span>JOYSTICK SIZE</span>
+                        <span className="text-amber-300 font-bold">
+                          {Math.round(hudLayout.joystick.scale * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.6"
+                        max="1.5"
+                        step="0.05"
+                        value={hudLayout.joystick.scale}
+                        onChange={e => updateHudSlot('joystick', { scale: parseFloat(e.target.value) })}
+                        className="w-full accent-amber-500 h-1.5 bg-zinc-800 rounded cursor-pointer"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex justify-between font-mono-tactical text-zinc-300">
+                        <span>AIM SENSITIVITY</span>
+                        <span className="text-cyan-300 font-bold">{localSettings.touchSensitivity.toFixed(1)}x</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.2"
+                        max="2.5"
+                        step="0.1"
+                        value={localSettings.touchSensitivity}
+                        onChange={e =>
+                          handleSettingsChange({ ...localSettings, touchSensitivity: parseFloat(e.target.value) })
+                        }
+                        className="w-full accent-cyan-400 h-1.5 bg-zinc-800 rounded cursor-pointer"
+                      />
+                    </div>
+                    <button
+                      onClick={() => {
+                        soundEngine.playUIClick('select');
+                        setIsEditingZoom(false);
+                        setIsEditingHud(true);
+                      }}
+                      className="w-full py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-black font-heading font-black text-[10px] uppercase flex items-center justify-center space-x-1"
+                    >
+                      <Move className="w-3 h-3" />
+                      <span>OPEN LIVE HUD DRAG &amp; RESIZE EDITOR</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* 2. CAMERA & ZOOM */}
+              <div className="rounded border border-zinc-800 bg-zinc-900/75 overflow-hidden">
+                <button
+                  onClick={() => {
+                    soundEngine.playUIClick('tab');
+                    setOpenOptionSection(prev => (prev === 'camera' ? null : 'camera'));
+                    setInspectedOptions(prev => ({ ...prev, camera: true }));
+                  }}
+                  className="w-full px-2.5 py-1.5 flex items-center justify-between text-left hover:bg-zinc-800/70"
+                >
+                  <div className="flex items-center space-x-2">
+                    <ZoomIn className="w-3.5 h-3.5 text-cyan-400" />
+                    <span className="text-[11px] font-heading font-bold uppercase text-white">
+                      2. Camera View &amp; Zoom
+                    </span>
+                  </div>
+                  <div className="flex items-center space-x-1.5">
+                    {inspectedOptions.camera && <Check className="w-3 h-3 text-emerald-400" />}
+                    {openOptionSection === 'camera' ? (
+                      <ChevronUp className="w-3.5 h-3.5 text-zinc-400" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+                    )}
+                  </div>
+                </button>
+                {openOptionSection === 'camera' && (
+                  <div className="px-2.5 pb-2.5 pt-1 border-t border-zinc-800/80 space-y-2 text-[10px]">
+                    <div className="p-1.5 rounded bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 leading-relaxed">
+                      <strong>What To Do:</strong> Switch between 1st &amp; 3rd Person (<strong className="text-white">V</strong>) and slide Zoom Distance (`0.55x` close shoulder to `2.20x` wide tactical view) or open the Live Zoom tool.
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        onClick={() => {
+                          const next = !isThirdPerson;
+                          engine.setThirdPerson(next);
+                          setIsThirdPerson(next);
+                          soundEngine.playUIClick('tab');
+                        }}
+                        className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 border border-zinc-600 text-cyan-300 font-mono-tactical font-bold"
+                      >
+                        VIEW: {isThirdPerson ? '3RD PERSON' : '1ST PERSON'}
+                      </button>
+                      <button
+                        onClick={() => {
+                          soundEngine.playUIClick('select');
+                          setIsEditingHud(false);
+                          setIsEditingZoom(true);
+                        }}
+                        className="flex-1 py-1 rounded bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/60 text-cyan-200 font-heading font-bold uppercase"
+                      >
+                        OPEN LIVE ZOOM PANEL
+                      </button>
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex justify-between font-mono-tactical text-zinc-300">
+                        <span>CAMERA ZOOM DISTANCE</span>
+                        <span className="text-cyan-300 font-bold">
+                          {(localSettings.cameraZoom ?? 1.0).toFixed(2)}x
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.55"
+                        max="2.2"
+                        step="0.05"
+                        value={localSettings.cameraZoom ?? 1.0}
+                        onChange={e =>
+                          handleSettingsChange({ ...localSettings, cameraZoom: parseFloat(e.target.value) })
+                        }
+                        className="w-full accent-cyan-400 h-1.5 bg-zinc-800 rounded cursor-pointer"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 3. AUDIO */}
+              <div className="rounded border border-zinc-800 bg-zinc-900/75 overflow-hidden">
+                <button
+                  onClick={() => {
+                    soundEngine.playUIClick('tab');
+                    setOpenOptionSection(prev => (prev === 'audio' ? null : 'audio'));
+                    setInspectedOptions(prev => ({ ...prev, audio: true }));
+                  }}
+                  className="w-full px-2.5 py-1.5 flex items-center justify-between text-left hover:bg-zinc-800/70"
+                >
+                  <div className="flex items-center space-x-2">
+                    <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                    <span className="text-[11px] font-heading font-bold uppercase text-white">
+                      3. Audio &amp; Combat SFX
+                    </span>
+                  </div>
+                  <div className="flex items-center space-x-1.5">
+                    {inspectedOptions.audio && <Check className="w-3 h-3 text-emerald-400" />}
+                    {openOptionSection === 'audio' ? (
+                      <ChevronUp className="w-3.5 h-3.5 text-zinc-400" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+                    )}
+                  </div>
+                </button>
+                {openOptionSection === 'audio' && (
+                  <div className="px-2.5 pb-2.5 pt-1 border-t border-zinc-800/80 space-y-2 text-[10px]">
+                    <div className="p-1.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 leading-relaxed">
+                      <strong>What To Do:</strong> Slide Master Volume to balance gunfire, anime/hero powers, and radio callouts, or tap Mute to silence combat audio.
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex justify-between font-mono-tactical text-zinc-300">
+                        <span>MASTER VOLUME</span>
+                        <span className="text-emerald-300 font-bold">
+                          {Math.round(localSettings.masterVolume * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.05"
+                        value={localSettings.masterVolume}
+                        onChange={e =>
+                          handleSettingsChange({ ...localSettings, masterVolume: parseFloat(e.target.value) })
+                        }
+                        className="w-full accent-emerald-400 h-1.5 bg-zinc-800 rounded cursor-pointer"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 4. GRAPHICS & PERFORMANCE */}
+              <div className="rounded border border-zinc-800 bg-zinc-900/75 overflow-hidden">
+                <button
+                  onClick={() => {
+                    soundEngine.playUIClick('tab');
+                    setOpenOptionSection(prev => (prev === 'graphics' ? null : 'graphics'));
+                    setInspectedOptions(prev => ({ ...prev, graphics: true }));
+                  }}
+                  className="w-full px-2.5 py-1.5 flex items-center justify-between text-left hover:bg-zinc-800/70"
+                >
+                  <div className="flex items-center space-x-2">
+                    <Monitor className="w-3.5 h-3.5 text-violet-400" />
+                    <span className="text-[11px] font-heading font-bold uppercase text-white">
+                      4. Graphics &amp; FPS Quality
+                    </span>
+                  </div>
+                  <div className="flex items-center space-x-1.5">
+                    {inspectedOptions.graphics && <Check className="w-3 h-3 text-emerald-400" />}
+                    {openOptionSection === 'graphics' ? (
+                      <ChevronUp className="w-3.5 h-3.5 text-zinc-400" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+                    )}
+                  </div>
+                </button>
+                {openOptionSection === 'graphics' && (
+                  <div className="px-2.5 pb-2.5 pt-1 border-t border-zinc-800/80 space-y-2 text-[10px]">
+                    <div className="p-1.5 rounded bg-violet-500/10 border border-violet-500/30 text-violet-200 leading-relaxed">
+                      <strong>What To Do:</strong> Choose <strong className="text-white">Low / Medium</strong> for smoother battery performance on mobile, or <strong className="text-white">High / Ultra</strong> for full shadows &amp; bloom glow.
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {(['low', 'medium', 'high', 'ultra'] as const).map(tier => (
+                        <button
+                          key={tier}
+                          onClick={() => {
+                            soundEngine.playUIClick('select');
+                            handleSettingsChange({ ...localSettings, graphicsQuality: tier });
+                          }}
+                          className={`py-1 rounded font-mono-tactical text-[10px] uppercase border ${
+                            localSettings.graphicsQuality === tier
+                              ? 'bg-violet-500 text-white border-violet-300 font-black'
+                              : 'bg-zinc-900 text-zinc-300 border-zinc-700 hover:border-violet-400'
+                          }`}
+                        >
+                          {tier}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 5. CROSSHAIR & HUD FEEDBACK */}
+              <div className="rounded border border-zinc-800 bg-zinc-900/75 overflow-hidden">
+                <button
+                  onClick={() => {
+                    soundEngine.playUIClick('tab');
+                    setOpenOptionSection(prev => (prev === 'crosshair' ? null : 'crosshair'));
+                    setInspectedOptions(prev => ({ ...prev, crosshair: true }));
+                  }}
+                  className="w-full px-2.5 py-1.5 flex items-center justify-between text-left hover:bg-zinc-800/70"
+                >
+                  <div className="flex items-center space-x-2">
+                    <Crosshair className="w-3.5 h-3.5 text-rose-400" />
+                    <span className="text-[11px] font-heading font-bold uppercase text-white">
+                      5. Crosshair &amp; Full Settings
+                    </span>
+                  </div>
+                  <div className="flex items-center space-x-1.5">
+                    {inspectedOptions.crosshair && <Check className="w-3 h-3 text-emerald-400" />}
+                    {openOptionSection === 'crosshair' ? (
+                      <ChevronUp className="w-3.5 h-3.5 text-zinc-400" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+                    )}
+                  </div>
+                </button>
+                {openOptionSection === 'crosshair' && (
+                  <div className="px-2.5 pb-2.5 pt-1 border-t border-zinc-800/80 space-y-2 text-[10px]">
+                    <div className="p-1.5 rounded bg-rose-500/10 border border-rose-500/30 text-rose-200 leading-relaxed">
+                      <strong>What To Do:</strong> Pick a high-contrast Crosshair Color below so your aim stays visible during bright ultimates, or open full Settings anytime.
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center space-x-1.5">
+                        {['#22d3ee', '#facc15', '#ef4444', '#4ade80', '#ffffff'].map(hex => (
+                          <button
+                            key={hex}
+                            onClick={() => handleSettingsChange({ ...localSettings, crosshairColor: hex })}
+                            className={`w-5 h-5 rounded-full border-2 ${
+                              localSettings.crosshairColor === hex ? 'border-white scale-110' : 'border-zinc-700'
+                            }`}
+                            style={{ backgroundColor: hex }}
+                          />
+                        ))}
+                      </div>
+                      <button
+                        onClick={() => {
+                          soundEngine.playUIClick('select');
+                          setShowSettings(true);
+                        }}
+                        className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 border border-zinc-600 text-zinc-100 font-mono-tactical text-[10px]"
+                      >
+                        OPEN FULL SETTINGS
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Footer Stage Action */}
+            <div className="pt-1 flex items-center justify-between gap-2">
+              {trainingStage < 4 ? (
+                <button
+                  onClick={() => {
+                    soundEngine.playUIClick('select');
+                    setTrainingStage(prev => (prev < 4 ? ((prev + 1) as 1 | 2 | 3 | 4) : 4));
+                  }}
+                  className="w-full py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-black font-heading font-black text-xs uppercase tracking-wider flex items-center justify-center space-x-1"
+                >
+                  <span>NEXT STAGE ({trainingStage + 1}/4)</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <button
+                  onClick={onExitMatch}
+                  className="w-full py-1.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 font-mono-tactical text-[10px] uppercase"
+                >
+                  EXIT TRAINING CENTER TO LOBBY
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SINGLE SELF-CLEARING FINAL STAGE COMPLETION ANIMATION POPUP */}
+      {showTrainingCompleteAnim && (
+        <div className="fixed left-1/2 top-1/2 z-50 pointer-events-none animate-training-pop-fade">
+          <div className="px-7 py-5 rounded-xl bg-zinc-950/95 border-2 border-emerald-400 shadow-[0_0_55px_rgba(16,185,129,0.55)] text-center space-y-1.5 backdrop-blur-md">
+            <div className="inline-flex items-center justify-center w-11 h-11 rounded-full bg-emerald-500/20 border border-emerald-400 mx-auto">
+              <GraduationCap className="w-6 h-6 text-emerald-300" />
+            </div>
+            <div className="text-[10px] font-mono-tactical font-black uppercase tracking-[0.25em] text-emerald-300">
+              FINAL STAGE CLEARED
+            </div>
+            <div className="text-xl sm:text-2xl font-heading font-black uppercase text-white tracking-wider">
+              TRAINING COMPLETE
+            </div>
+            <div className="text-[11px] font-mono-tactical text-zinc-300">
+              Controls, Resizing, Graphics &amp; Safe Combat Mastered
+            </div>
+          </div>
         </div>
       )}
 
       {/* CENTER CROSSHAIR & HITMARKER */}
-      <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-        <div className="relative w-5 h-5 flex items-center justify-center opacity-75">
+      {!isCinemaAnimationPlaying && (
+        <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
           <div
-            className="w-1.5 h-1.5 rounded-full"
-            style={{ backgroundColor: isThermalOverload ? '#ef4444' : localSettings.crosshairColor || profile.themeAccent }}
-          />
-          <div className="absolute top-0 w-0.5 h-1.5 bg-white/80" />
-          <div className="absolute bottom-0 w-0.5 h-1.5 bg-white/80" />
-          <div className="absolute left-0 h-0.5 w-1.5 bg-white/80" />
-          <div className="absolute right-0 h-0.5 w-1.5 bg-white/80" />
-        </div>
-
-        {hitmarker && (
-          <div className="absolute flex flex-col items-center justify-center pointer-events-none">
-            <div className="relative w-7 h-7 flex items-center justify-center">
-              <div className="absolute w-6 h-0.5 bg-red-500 rotate-45" />
-              <div className="absolute w-6 h-0.5 bg-red-500 -rotate-45" />
-            </div>
-            {hitmarker.isHeadshot && (
-              <span className="text-[10px] font-mono-tactical font-black text-amber-400 uppercase tracking-widest mt-6">
-                CRIT +{hitmarker.damage}
-              </span>
-            )}
+            className={`relative w-5 h-5 flex items-center justify-center transition-all duration-150 ${
+              isHoldingFireAim ? 'opacity-100 scale-115' : 'opacity-75 scale-100'
+            }`}
+          >
+            <div
+              className="w-1.5 h-1.5 rounded-full"
+              style={{ backgroundColor: isThermalOverload ? '#ef4444' : localSettings.crosshairColor || profile.themeAccent }}
+            />
+            <div className="absolute top-0 w-0.5 h-1.5 bg-white/80" />
+            <div className="absolute bottom-0 w-0.5 h-1.5 bg-white/80" />
+            <div className="absolute left-0 h-0.5 w-1.5 bg-white/80" />
+            <div className="absolute right-0 h-0.5 w-1.5 bg-white/80" />
           </div>
-        )}
-      </div>
+
+          {hitmarker && (
+            <div className="absolute flex flex-col items-center justify-center pointer-events-none">
+              <div className="relative w-7 h-7 flex items-center justify-center">
+                <div className="absolute w-6 h-0.5 bg-red-500 rotate-45" />
+                <div className="absolute w-6 h-0.5 bg-red-500 -rotate-45" />
+              </div>
+              {hitmarker.isHeadshot && (
+                <span className="text-[10px] font-mono-tactical font-black text-amber-400 uppercase tracking-widest mt-6">
+                  CRIT +{hitmarker.damage}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* ===================================================================== */}
       {/* 3. OPERATOR POWER-UP GAUGE (BESPOKE PER HERO + MOVABLE & RESIZABLE)    */}
       {/* ===================================================================== */}
       <div
-        className={`absolute z-20 flex flex-col items-start pointer-events-auto origin-center transition-transform duration-75 ${
+        className={`absolute z-20 flex flex-col items-start origin-center transition-all duration-150 ${
+          isCinemaAnimationPlaying || isFocusHideActive
+            ? 'opacity-0 scale-95 pointer-events-none'
+            : 'pointer-events-auto opacity-100'
+        } ${
           isEditingHud
             ? `cursor-grab active:cursor-grabbing p-1.5 rounded border-2 ${
                 editingSlot === 'powerUp' ? 'border-amber-400 bg-amber-500/15' : 'border-white/50 bg-black/40'
@@ -2322,17 +3743,24 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         )}
 
         <div
-          className="text-[10px] font-heading font-black italic tracking-widest uppercase ml-9 mb-0.5 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
+          className="text-[10px] font-heading font-black italic tracking-widest uppercase ml-9 mb-0.5 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] flex items-center space-x-1.5 transition-colors duration-200"
           style={{ color: isMaxwell ? activeElementUi.hex : profile.themeAccent }}
         >
-          {isMaxwell ? `${magicElement.toUpperCase()} MANA` : profile.powerUpLabel}
+          <span>
+            {isSaitama
+              ? `${profile.powerUpLabel}${isFlying ? ' · FART JET' : ''}`
+              : profile.powerUpLabel}
+          </span>
         </div>
 
         <div className="relative flex items-center">
           {/* Hero Emblem Badge */}
           <div
-            className="relative z-10 w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-zinc-900/95 border-2 flex items-center justify-center shadow-lg -mr-2.5"
-            style={{ borderColor: isMaxwell ? activeElementUi.hex : profile.themeAccent }}
+            className="relative z-10 w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-zinc-900/95 border-2 flex items-center justify-center shadow-lg -mr-2.5 transition-colors duration-200"
+            style={{
+              borderColor: isMaxwell ? activeElementUi.hex : profile.themeAccent,
+              boxShadow: `0 0 12px ${(isMaxwell ? activeElementUi.hex : profile.themeAccent)}55`,
+            }}
           >
             {profile.powerUpBadgeIcon === 'fist' && renderControlIcon('fist')}
             {profile.powerUpBadgeIcon === 'kamehameha' && renderControlIcon('kamehameha')}
@@ -2374,8 +3802,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             }}
           >
             <div
-              className={`h-full transition-all duration-150 bg-gradient-to-r ${profile.powerUpGradient}`}
-              style={{ width: `${Math.max(8, kiEnergy)}%` }}
+              className={`h-full transition-all duration-200 bg-gradient-to-r ${profile.powerUpGradient}`}
+              style={{
+                width: `${Math.max(8, kiEnergy)}%`,
+                background: profile.powerUpGradientCss,
+              }}
             />
           </div>
         </div>
@@ -2412,7 +3843,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 ? 'bg-zinc-900/90 text-white border-white/75'
                 : 'bg-zinc-800/75 border-white/35 text-zinc-200'
             }`}
-            style={kiEnergy >= 45 ? { borderColor: profile.themeAccent, color: profile.themeAccent } : undefined}
+            style={
+              kiEnergy >= 45
+                ? {
+                    borderColor: isMaxwell ? activeElementUi.hex : profile.themeAccent,
+                    color: isMaxwell ? activeElementUi.hex : profile.themeAccent,
+                    boxShadow: `0 0 12px ${(isMaxwell ? activeElementUi.hex : profile.themeAccent)}44`,
+                  }
+                : { borderColor: `${(isMaxwell ? activeElementUi.hex : profile.themeAccent)}66` }
+            }
             title={`Hold to Charge / Release to Trigger ${profile.powerUpReadyLabel}`}
           >
             <Zap className="w-3 h-3" />
@@ -2434,7 +3873,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {/* ===================================================================== */}
       <div
         ref={joyContainerRef}
-        className={`absolute z-20 w-24 h-24 sm:w-28 sm:h-28 rounded-full border bg-zinc-950/25 shadow-[inset_0_0_16px_rgba(255,255,255,0.08)] flex items-center justify-center pointer-events-auto origin-center transition-transform duration-75 ${
+        className={`absolute z-20 w-24 h-24 sm:w-28 sm:h-28 rounded-full border bg-zinc-950/25 shadow-[inset_0_0_16px_rgba(255,255,255,0.08)] flex items-center justify-center origin-center transition-all duration-150 ${
+          isCinemaAnimationPlaying
+            ? 'opacity-0 scale-95 pointer-events-none'
+            : 'opacity-100 pointer-events-auto'
+        } ${
           isEditingHud
             ? `cursor-grab active:cursor-grabbing border-2 ${
                 editingSlot === 'joystick' ? 'border-amber-400 bg-amber-500/20' : 'border-white/70'
@@ -2448,7 +3891,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         }}
         onTouchStart={e => {
           e.stopPropagation();
-          if (showSettings || endMatchStats) return;
+          if (showSettings || endMatchStats || isCinemaAnimationPlaying) return;
           if (isEditingHud) {
             setEditingSlot('joystick');
             draggingHudSlot.current = 'joystick';
@@ -2462,7 +3905,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         }}
         onMouseDown={e => {
           e.stopPropagation();
-          if (showSettings || endMatchStats) return;
+          if (showSettings || endMatchStats || isCinemaAnimationPlaying) return;
           if (isEditingHud) {
             setEditingSlot('joystick');
             draggingHudSlot.current = 'joystick';
@@ -2497,7 +3940,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {/* 5A. DEDICATED SKILL SECTION (MOVABLE & % RESIZABLE INDEPENDENTLY!)    */}
       {/* ===================================================================== */}
       <div
-        className={`absolute z-20 flex flex-col items-end space-y-1.5 pointer-events-auto origin-center transition-transform duration-75 ${
+        className={`absolute z-20 flex flex-col items-end space-y-1.5 origin-center transition-all duration-150 ${
+          isCinemaAnimationPlaying || (isFocusHideActive && activeFireAimTarget !== 'extra_fire')
+            ? 'opacity-0 scale-95 pointer-events-none'
+            : 'pointer-events-auto opacity-100'
+        } ${
           isEditingHud
             ? `cursor-grab active:cursor-grabbing p-1.5 rounded border-2 ${
                 editingSlot === 'skillBar' ? 'border-amber-400 bg-amber-500/15' : 'border-violet-400/70 bg-black/45'
@@ -2532,7 +3979,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
         {/* Maxwell 5-Element Magic Transmission Bar */}
         {isMaxwell && (
-          <div className="flex items-center space-x-1 bg-zinc-950/85 border border-zinc-800/90 px-1.5 py-1 rounded">
+          <div className={`flex items-center space-x-1 bg-zinc-950/85 border border-zinc-800/90 px-1.5 py-1 rounded transition-opacity duration-150 ${isFocusHideActive ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
             {(['arcane', 'fire', 'lightning', 'frost', 'void'] as MaxwellElement[]).map(el => {
               const ui = MAXWELL_ELEMENT_UI[el];
               const isActive = magicElement === el;
@@ -2577,7 +4024,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
         {/* Silvester 15-Power Omega Deck */}
         {isSilvester && (
-          <div className="bg-zinc-950/88 border border-cyan-400/55 p-1 rounded shadow-[0_0_16px_rgba(56,189,248,0.28)]">
+          <div className={`bg-zinc-950/88 border border-cyan-400/55 p-1 rounded shadow-[0_0_16px_rgba(56,189,248,0.28)] transition-opacity duration-150 ${isFocusHideActive ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
             <div className="text-[7px] font-mono-tactical font-black text-amber-300 tracking-wider uppercase mb-0.5 flex items-center justify-between px-0.5">
               <span>15-POWER OMEGA DECK</span>
               <span className="text-cyan-300">{kiEnergy}%</span>
@@ -2614,8 +4061,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
         {/* Organized Character Skill Buttons Tray (Separate from Attack Section!) */}
         {profile.skillButtons && profile.skillButtons.length > 0 && (
-          <div className="bg-zinc-950/80 border border-zinc-700/80 rounded-xl p-1.5 shadow-xl flex items-center space-x-1.5 backdrop-blur-xs">
-            {profile.skillButtons.map(sb => (
+          <div
+            className={`bg-zinc-950/80 border rounded-xl p-1.5 shadow-xl flex flex-wrap justify-end items-center gap-1.5 max-w-[290px] sm:max-w-[460px] transition-all duration-200 ${
+              isFocusHideActive ? 'opacity-0 scale-95 pointer-events-none' : 'opacity-100 scale-100'
+            }`}
+            style={{ borderColor: `${(isMaxwell ? activeElementUi.hex : profile.themeAccent)}66` }}
+          >
+            {profile.skillButtons.filter(sb => sb.action !== 'transform_form').map(sb => (
               <button
                 key={sb.action + sb.label}
                 onMouseDown={e => {
@@ -2651,7 +4103,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         <div className="flex items-center space-x-1.5">
           <div
             onClick={() => executeControlAction('reload', 'click')}
-            className="hidden sm:block px-2 py-0.5 rounded-xs bg-zinc-950/80 border border-zinc-700/80 text-[9px] font-mono-tactical text-zinc-200 cursor-pointer hover:border-amber-400"
+            className={`hidden sm:block px-2 py-0.5 rounded-xs bg-zinc-950/80 border border-zinc-700/80 text-[9px] font-mono-tactical text-zinc-200 cursor-pointer hover:border-amber-400 transition-opacity duration-150 ${
+              isFocusHideActive ? 'opacity-0 pointer-events-none' : 'opacity-100'
+            }`}
           >
             <span
               className="font-bold mr-1"
@@ -2662,31 +4116,67 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <span>{weapon.magSize >= 999 ? '∞' : isReloading ? 'RELOAD' : `${ammo.current}/${ammo.reserve}`}</span>
           </div>
 
-          {profile.extraUtilityLabel && profile.extraUtilityAction && (
-            <button
-              onMouseDown={() => executeControlAction(profile.extraUtilityAction!, 'down')}
-              onMouseUp={() => executeControlAction(profile.extraUtilityAction!, 'up')}
-              onTouchStart={e => {
-                e.stopPropagation();
-                executeControlAction(profile.extraUtilityAction!, 'down');
-              }}
-              onTouchEnd={e => {
-                e.stopPropagation();
-                executeControlAction(profile.extraUtilityAction!, 'up');
-              }}
-              style={isMaxwell ? { borderColor: activeElementUi.hex, color: activeElementUi.hex } : undefined}
-              className="px-2 py-0.5 rounded-md border border-white/35 bg-zinc-950/80 text-zinc-100 text-[9px] font-mono-tactical font-bold hover:border-amber-400 active:scale-95"
-            >
-              {profile.extraUtilityLabel}
-            </button>
-          )}
+          {profile.extraUtilityLabel && profile.extraUtilityAction && (() => {
+            const isExtraFireHold = profile.extraUtilityAction === 'fire_hold';
+            const isActiveExtraFire = activeFireAimTarget === 'extra_fire';
+            const hideExtra = isFocusHideActive && !isActiveExtraFire;
+
+            return (
+              <button
+                onMouseDown={e => {
+                  if (isExtraFireHold) {
+                    e.stopPropagation();
+                    beginFireAim('extra_fire', e.clientX, e.clientY, null);
+                  } else {
+                    executeControlAction(profile.extraUtilityAction!, 'down');
+                  }
+                }}
+                onMouseUp={() => {
+                  if (isExtraFireHold) {
+                    endFireAim();
+                  } else {
+                    executeControlAction(profile.extraUtilityAction!, 'up');
+                  }
+                }}
+                onTouchStart={e => {
+                  e.stopPropagation();
+                  if (isExtraFireHold) {
+                    const t = e.changedTouches[0];
+                    if (t) beginFireAim('extra_fire', t.clientX, t.clientY, t.identifier);
+                  } else {
+                    executeControlAction(profile.extraUtilityAction!, 'down');
+                  }
+                }}
+                onTouchEnd={e => {
+                  e.stopPropagation();
+                  if (isExtraFireHold) {
+                    endFireAim();
+                  } else {
+                    executeControlAction(profile.extraUtilityAction!, 'up');
+                  }
+                }}
+                onTouchCancel={e => {
+                  e.stopPropagation();
+                  if (isExtraFireHold) endFireAim();
+                }}
+                style={isMaxwell ? { borderColor: activeElementUi.hex, color: activeElementUi.hex } : undefined}
+                className={`px-2 py-0.5 rounded-md border border-white/35 bg-zinc-950/80 text-zinc-100 text-[9px] font-mono-tactical font-bold hover:border-amber-400 active:scale-95 transition-all duration-150 ${
+                  isActiveExtraFire ? 'ring-2 ring-amber-400 border-amber-400 text-amber-300 scale-105' : ''
+                } ${hideExtra ? 'opacity-0 scale-90 pointer-events-none' : 'opacity-100'}`}
+              >
+                {isActiveExtraFire ? 'AIMING' : profile.extraUtilityLabel}
+              </button>
+            );
+          })()}
 
           <button
             onClick={() => {
               if (isEditingHud) return;
               engine.switchWeapon((engine.activeWeaponIndex + 1) % engine.weapons.length);
             }}
-            className="hidden sm:flex px-2 py-0.5 rounded-md border border-white/30 bg-zinc-950/80 text-zinc-200 text-[9px] font-mono-tactical items-center space-x-1 hover:border-amber-400 active:scale-95"
+            className={`hidden sm:flex px-2 py-0.5 rounded-md border border-white/30 bg-zinc-950/80 text-zinc-200 text-[9px] font-mono-tactical items-center space-x-1 hover:border-amber-400 active:scale-95 transition-opacity duration-150 ${
+              isFocusHideActive ? 'opacity-0 pointer-events-none' : 'opacity-100'
+            }`}
           >
             <RefreshCw className="w-2.5 h-2.5" />
             <span>SWAP</span>
@@ -2698,7 +4188,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       {/* 5B. ATTACK SECTION (CLEAN ORGANIZED CLUSTER + MOVABLE & % RESIZABLE)  */}
       {/* ===================================================================== */}
       <div
-        className={`absolute z-20 flex items-center justify-center pointer-events-auto origin-center transition-transform duration-75 ${
+        className={`absolute z-20 flex items-center justify-center origin-center transition-all duration-150 ${
+          isCinemaAnimationPlaying || (isFocusHideActive && activeFireAimTarget === 'extra_fire')
+            ? 'opacity-0 scale-95 pointer-events-none'
+            : 'pointer-events-auto opacity-100'
+        } ${
           isEditingHud
             ? `cursor-grab active:cursor-grabbing p-1.5 rounded border-2 ${
                 editingSlot === 'actionWheel' ? 'border-amber-400 bg-amber-500/15' : 'border-white/55 bg-black/40'
@@ -2731,65 +4225,101 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           </div>
         )}
 
-        {/* Distinct Operator-Specific Attack Cluster Shell */}
+        {/* Unified Circular Control Wheel tinted live per hero & transformation */}
         <div
-          className={wheelShell.className}
+          className={`relative w-36 h-36 sm:w-40 sm:h-40 rounded-full border-2 bg-zinc-950/40 p-2.5 sm:p-3 transition-all duration-200 ${
+            isFocusHideActive && activeFireAimTarget !== 'extra_fire'
+              ? '!border-transparent !bg-none !bg-transparent !shadow-none !ring-0'
+              : ''
+          }`}
           style={
-            isMaxwell
-              ? {
-                  ...wheelShell.style,
-                  borderColor: activeElementUi.hex,
-                  boxShadow: `0 0 24px ${activeElementUi.hex}66`,
+            isFocusHideActive && activeFireAimTarget !== 'extra_fire'
+              ? undefined
+              : {
+                  borderColor: isMaxwell ? activeElementUi.hex : profile.wheelRingHex || `${profile.themeAccent}b3`,
+                  boxShadow: `0 0 22px ${isMaxwell ? `${activeElementUi.hex}55` : profile.wheelGlowHex || `${profile.themeAccent}44`}`,
                 }
-              : wheelShell.style
           }
         >
           <div className="w-full h-full grid grid-cols-2 grid-rows-2 gap-1.5 sm:gap-2 place-items-center">
             {profile.buttons.map(btn => {
               const isActiveFlightBtn = canFlyHero && btn.action === 'flight_toggle' && isFlying;
               const isActiveThermalBtn = isSuperman && btn.action === 'thermal_overload' && isThermalOverload;
+              const isFireHoldBtn = btn.action === 'fire_hold';
+              const isThisFireAimActive = isFireHoldBtn && activeFireAimTarget === btn.slot;
+              const hideNonActiveBtn = isFocusHideActive && !isThisFireAimActive;
               const isFeaturedClassic =
                 profile.wheelVariant === 'hero_cross' ||
                 profile.wheelVariant === 'saiyan_orbit' ||
                 profile.wheelVariant === 'kryptonian_diamond' ||
                 profile.wheelVariant === 'arcane_sigil';
 
+              const isPrimaryBtn = Boolean(btn.isPrimary);
+              const activeHex = isMaxwell ? activeElementUi.hex : profile.primaryAccentHex || profile.themeAccent;
+              const primaryStyle: React.CSSProperties | undefined = isPrimaryBtn
+                ? {
+                    borderColor: activeHex,
+                    background: profile.primaryBgCss,
+                    boxShadow: `0 0 18px ${activeHex}80`,
+                  }
+                : undefined;
+
               return (
                 <button
                   key={btn.slot}
-                  onMouseDown={() => executeControlAction(btn.action, 'down')}
-                  onMouseUp={() => executeControlAction(btn.action, 'up')}
-                  onMouseLeave={() => {
-                    if (btn.action === 'fire_hold') engine.stopFiring();
+                  onMouseDown={e => {
+                    if (isFireHoldBtn) {
+                      e.stopPropagation();
+                      beginFireAim(btn.slot, e.clientX, e.clientY, null);
+                    } else {
+                      executeControlAction(btn.action, 'down');
+                    }
+                  }}
+                  onMouseUp={() => {
+                    if (isFireHoldBtn) {
+                      endFireAim();
+                    } else {
+                      executeControlAction(btn.action, 'up');
+                    }
                   }}
                   onTouchStart={e => {
                     e.stopPropagation();
-                    executeControlAction(btn.action, 'down');
+                    if (isFireHoldBtn) {
+                      const t = e.changedTouches[0];
+                      if (t) beginFireAim(btn.slot, t.clientX, t.clientY, t.identifier);
+                    } else {
+                      executeControlAction(btn.action, 'down');
+                    }
                   }}
                   onTouchEnd={e => {
                     e.stopPropagation();
-                    executeControlAction(btn.action, 'up');
+                    if (isFireHoldBtn) {
+                      endFireAim();
+                    } else {
+                      executeControlAction(btn.action, 'up');
+                    }
                   }}
+                  onTouchCancel={e => {
+                    e.stopPropagation();
+                    if (isFireHoldBtn) endFireAim();
+                  }}
+                  style={primaryStyle}
                   className={`${
-                    btn.isPrimary
+                    isPrimaryBtn
                       ? 'w-14 h-14 sm:w-16 sm:h-16'
                       : 'w-12 h-12 sm:w-14 sm:h-14'
-                  } ${
-                    profile.wheelVariant === 'kryptonian_diamond'
-                      ? 'rounded-lg rotate-3'
-                      : profile.wheelVariant === 'arcane_sigil'
-                      ? 'rounded-md'
-                      : isFeaturedClassic
-                      ? 'rounded-full'
-                      : 'rounded-xl'
-                  } border-2 ${btn.accentBorder} ${btn.accentBg} ${
-                    btn.accentGlow || ''
+                  } rounded-full border-2 ${
+                    isPrimaryBtn ? '' : `${btn.accentBorder} ${btn.accentBg}`
                   } ${
                     isActiveFlightBtn ? 'ring-2 ring-sky-300 brightness-125' : ''
                   } ${
                     isActiveThermalBtn ? 'ring-2 ring-yellow-300 animate-pulse brightness-125' : ''
-                  } flex flex-col items-center justify-center text-white shadow-inner active:scale-90 active:brightness-125 transition-all`}
-                  title={btn.label}
+                  } ${
+                    isThisFireAimActive ? 'ring-2 ring-amber-300 shadow-[0_0_24px_rgba(251,191,36,0.6)] scale-105 brightness-125' : ''
+                  } ${
+                    hideNonActiveBtn ? 'opacity-0 scale-75 pointer-events-none' : 'opacity-100'
+                  } flex flex-col items-center justify-center text-white shadow-inner active:scale-90 active:brightness-125 transition-all duration-200`}
+                  title={isFireHoldBtn ? `${btn.label} (Hold & drag to aim)` : btn.label}
                 >
                   {renderControlIcon(
                     btn.icon,
@@ -2797,10 +4327,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   )}
                   <span
                     className={`text-[8px] sm:text-[9px] font-heading font-extrabold tracking-tight uppercase leading-none -mt-0.5 ${
-                      btn.textColor || 'text-white'
+                      isPrimaryBtn ? 'text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]' : btn.textColor || 'text-white'
                     }`}
                   >
-                    {isActiveFlightBtn ? 'LAND' : btn.label}
+                    {isThisFireAimActive ? 'AIMING' : isActiveFlightBtn ? 'LAND' : btn.label}
                   </span>
                 </button>
               );
@@ -2809,20 +4339,23 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       </div>
 
-      {/* COMPACT RADIO CHAT STREAM */}
-      <div className="hidden lg:flex flex-col space-y-1 absolute left-5 top-36 z-10 max-w-[210px] pointer-events-none opacity-80">
-        {chatMessages.map(msg => (
-          <div
-            key={msg.id}
-            className="px-2 py-0.5 rounded-xs bg-zinc-950/65 border border-zinc-800/70 text-[10px] font-mono-tactical text-zinc-300"
-          >
-            <span className={msg.isPlayer ? 'text-amber-400 font-bold' : 'text-cyan-400 font-bold'}>
-              [{msg.sender}]:{' '}
+      {/* SEQUENTIAL ONE-AT-A-TIME CHARACTER / RADIO POP-UP TOAST */}
+      {activeChatPopup && !isCinemaAnimationPlaying && !isFocusHideActive && !showSettings && !endMatchStats && (
+        <div
+          key={activeChatPopup.id}
+          className={`absolute left-1/2 -translate-x-1/2 z-20 max-w-[74vw] sm:max-w-[340px] pointer-events-none transition-all duration-300 ${
+            killScorePopup ? 'top-[86px] sm:top-[96px]' : 'top-[54px] sm:top-[60px]'
+          } ${chatPopupFading ? 'opacity-0 -translate-y-1' : 'opacity-100 translate-y-0'}`}
+          aria-live="polite"
+        >
+          <div className="px-2.5 py-1 rounded-md bg-zinc-950/82 border border-zinc-700/75 text-[10px] sm:text-[11px] font-mono-tactical text-zinc-100 backdrop-blur-sm shadow-md leading-snug text-center">
+            <span className={activeChatPopup.isPlayer ? 'text-amber-400 font-bold' : 'text-cyan-400 font-bold'}>
+              [{activeChatPopup.sender}]:{' '}
             </span>
-            <span>{msg.text}</span>
+            <span className="break-words">{activeChatPopup.text}</span>
           </div>
-        ))}
-      </div>
+        </div>
+      )}
 
       {/* SCOREBOARD MODAL */}
       {showScoreboard && (
@@ -2896,6 +4429,144 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               onExitMatch();
             }}
           />
+        </div>
+      )}
+
+      {/* 10-SECOND CINEMATIC ULTIMATE WIDESCREEN OVERLAY (NO BLUR OVER WEBGL) */}
+      {ultimateCinema?.active && (
+        <div className="absolute inset-0 z-40 pointer-events-none flex flex-col justify-between">
+          {ultimateCinema.invertFlash && (
+            <div className="absolute inset-0 z-50 pointer-events-none bg-white mix-blend-difference" />
+          )}
+          {/* Top Letterbox Bar */}
+          <div
+            className={`w-full ${
+              dualClash?.active
+                ? 'h-[8vh] min-h-[42px] max-h-[58px]'
+                : 'h-[11vh] min-h-[54px] max-h-[96px]'
+            } bg-black/95 border-b border-white/10 flex items-center justify-between px-4 sm:px-8`}
+          >
+            <div className="flex items-center space-x-3">
+              <span
+                className="inline-block w-2.5 h-2.5 rounded-full"
+                style={{ backgroundColor: ultimateCinema.accentColor }}
+              />
+              <div>
+                <div className="text-[10px] sm:text-xs tracking-[0.22em] font-bold uppercase text-zinc-400">
+                  {ultimateCinema.phaseLabel}
+                </div>
+                <div className="text-xs sm:text-base font-black tracking-wider uppercase text-white">
+                  {ultimateCinema.title}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={e => {
+                e.stopPropagation();
+                engine.skipUltimateCinematic();
+              }}
+              className="pointer-events-auto px-3 py-1.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-white/25 text-white text-[11px] font-bold tracking-widest uppercase transition-colors"
+            >
+              Skip ›
+            </button>
+          </div>
+
+          {/* SIMULTANEOUS ULTIMATE CLASH POWER BAR & COMPACT BOTTOM-LEFT HIT BUTTON */}
+          {dualClash?.active && (
+            <div className="pointer-events-none flex-1 flex flex-col justify-between px-3 sm:px-6 py-2 select-none">
+              {/* Ultra-Slim Top Clash Power Meter */}
+              <div className="w-full max-w-md mx-auto bg-black/70 backdrop-blur-sm border border-amber-400/55 rounded-lg px-3 py-1.5 shadow-lg">
+                <div className="flex items-center justify-between text-[10px] sm:text-[11px] font-mono-tactical font-black uppercase tracking-wider gap-2">
+                  <span className="text-yellow-400 truncate max-w-[38%] tabular-nums">
+                    {dualClash.playerName} ({dualClash.playerTaps})
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded bg-zinc-900/90 border border-white/15 text-[10px] tabular-nums shrink-0 ${
+                      dualClash.phase === 'resolve'
+                        ? dualClash.outcome === 'player_win'
+                          ? 'text-yellow-300 border-yellow-400/70'
+                          : 'text-red-400 border-red-500/70'
+                        : 'text-white'
+                    }`}
+                  >
+                    {dualClash.phase === 'resolve'
+                      ? dualClash.outcome === 'player_win'
+                        ? 'GOLD WIN!'
+                        : 'RED WIN!'
+                      : `${dualClash.remainingSec.toFixed(1)}s`}
+                  </span>
+                  <span className="text-red-400 truncate max-w-[38%] text-right tabular-nums">
+                    {dualClash.rivalName} ({dualClash.rivalTaps})
+                  </span>
+                </div>
+
+                {/* Gold vs. Red Feeding Line Bar */}
+                <div className="relative w-full h-3 rounded-full overflow-hidden border border-white/30 bg-zinc-900 flex mt-1">
+                  <div
+                    className="h-full bg-gradient-to-r from-amber-500 via-yellow-400 to-yellow-200 transition-all duration-75"
+                    style={{ width: `${Math.max(2, Math.min(98, dualClash.goldPct))}%` }}
+                  />
+                  <div className="flex-1 h-full bg-gradient-to-l from-red-700 via-red-500 to-rose-400" />
+                  <div
+                    className="absolute top-0 bottom-0 w-1 -ml-0.5 bg-white shadow-[0_0_8px_#fff]"
+                    style={{ left: `${Math.max(2, Math.min(98, dualClash.goldPct))}%` }}
+                  />
+                </div>
+
+                <div className="text-[9px] font-mono-tactical font-bold tracking-wider uppercase mt-0.5 flex items-center justify-between gap-2 tabular-nums">
+                  <span className="text-yellow-300">{Math.round(dualClash.goldPct)}% GOLD</span>
+                  <span className={dualClash.rivalFaster ? 'text-red-400' : 'text-amber-300'}>
+                    {dualClash.rivalFaster ? 'RED FEEDING FASTER!' : 'GOLD OVERPOWERING!'}
+                  </span>
+                  <span className="text-red-400">{Math.round(100 - dualClash.goldPct)}% RED</span>
+                </div>
+              </div>
+
+              {/* Small Bottom-Left Corner HIT Button (leaves entire center & right arena unobstructed) */}
+              {dualClash.phase !== 'resolve' && (
+                <div className="self-start">
+                  <button
+                    type="button"
+                    onPointerDown={e => {
+                      e.stopPropagation();
+                      engine.triggerClashHit();
+                    }}
+                    className="pointer-events-auto flex flex-col items-center justify-center w-20 h-12 sm:w-24 sm:h-14 rounded-xl border-2 border-yellow-300/90 bg-gradient-to-br from-amber-400 via-yellow-500 to-red-600 text-zinc-950 shadow-[0_4px_18px_rgba(250,204,21,0.55)] hover:brightness-110 active:scale-90 transition-transform duration-75 cursor-pointer"
+                  >
+                    <span className="text-base sm:text-lg font-heading font-black tracking-widest uppercase leading-none">
+                      HIT
+                    </span>
+                    <span className="text-[8px] font-mono-tactical font-black uppercase tracking-wider text-zinc-950/85 mt-0.5 leading-none">
+                      [SPACE]
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Bottom Letterbox Bar + Voice Subtitle & Progress */}
+          <div
+            className={`w-full ${
+              dualClash?.active
+                ? 'h-[8vh] min-h-[42px] max-h-[60px]'
+                : 'h-[12vh] min-h-[60px] max-h-[104px]'
+            } bg-black/95 border-t border-white/10 flex flex-col items-center justify-center px-4`}
+          >
+            <div className="text-xs sm:text-base font-extrabold italic tracking-wide text-amber-200 text-center drop-shadow">
+              “{ultimateCinema.subtitle}”
+            </div>
+            <div className="mt-1.5 w-48 sm:w-80 h-1 bg-white/15 rounded-full overflow-hidden">
+              <div
+                className="h-full transition-all duration-75"
+                style={{
+                  width: `${Math.round(ultimateCinema.progress * 100)}%`,
+                  backgroundColor: ultimateCinema.accentColor,
+                }}
+              />
+            </div>
+          </div>
         </div>
       )}
 

@@ -33,6 +33,7 @@ interface DeploymentPrepLayerProps {
   selectedPerk: TacticalPerk;
   activeMap: ArenaMap;
   selectedMode: GameMode;
+  adSkinTrials?: Record<string, number>;
   onChangeOperator: (op: OperatorData) => void;
   onSelectSkin: (skinId: string) => void;
   onEquipPrimary: (weapon: WeaponData) => void;
@@ -55,6 +56,7 @@ export const DeploymentPrepLayer: React.FC<DeploymentPrepLayerProps> = ({
   selectedPerk,
   activeMap,
   selectedMode,
+  adSkinTrials = {},
   onChangeOperator,
   onSelectSkin,
   onEquipPrimary,
@@ -112,6 +114,11 @@ export const DeploymentPrepLayer: React.FC<DeploymentPrepLayerProps> = ({
   }, [selectedOperator, inspectWeapon]);
 
   const handleOperatorSwitch = (op: OperatorData) => {
+    if (!op.unlocked) {
+      soundEngine.playUIClick('tab');
+      onOpenStore();
+      return;
+    }
     soundEngine.playUIClick('select');
     onChangeOperator(op);
   };
@@ -212,17 +219,21 @@ export const DeploymentPrepLayer: React.FC<DeploymentPrepLayerProps> = ({
             <div className="flex items-center space-x-1.5 overflow-x-auto pb-0.5">
               {operators.map(op => {
                 const isSelected = op.id === selectedOperator.id;
+                const isLocked = !op.unlocked;
                 return (
                   <button
                     key={op.id}
                     onClick={() => handleOperatorSwitch(op)}
-                    className={`px-2.5 py-1 rounded border text-[10px] lg:text-xs font-heading font-bold uppercase tracking-wide whitespace-nowrap shrink-0 transition-all ${
+                    className={`px-2.5 py-1 rounded border text-[10px] lg:text-xs font-heading font-bold uppercase tracking-wide whitespace-nowrap shrink-0 transition-all flex items-center space-x-1 ${
                       isSelected
                         ? 'bg-amber-500 text-black border-amber-300 shadow-md shadow-amber-500/20'
+                        : isLocked
+                        ? 'bg-zinc-950/85 text-zinc-500 border-zinc-800 hover:border-amber-500/60 hover:text-amber-300'
                         : 'bg-zinc-900/85 text-zinc-300 border-zinc-700/70 hover:border-zinc-500 hover:text-white'
                     }`}
                   >
-                    {op.name}
+                    {isLocked && <Lock className="w-2.5 h-2.5 text-amber-400 shrink-0" />}
+                    <span>{op.name}</span>
                   </button>
                 );
               })}
@@ -458,6 +469,7 @@ export const DeploymentPrepLayer: React.FC<DeploymentPrepLayerProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {selectedOperator.skins.map(skin => {
                     const isEquipped = selectedOperator.selectedSkinId === skin.id;
+                    const trialLeft = adSkinTrials[skin.id] || 0;
                     return (
                       <div
                         key={skin.id}
@@ -484,18 +496,18 @@ export const DeploymentPrepLayer: React.FC<DeploymentPrepLayerProps> = ({
                         </div>
 
                         {skin.isLocked ? (
-                          <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/50 text-amber-300 text-[10px] font-mono-tactical font-bold flex items-center space-x-1 shrink-0">
+                          <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/50 text-amber-300 text-[9px] font-mono-tactical font-bold flex items-center space-x-1 shrink-0">
                             <Lock className="w-3 h-3" />
-                            <span>{skin.priceCP || 350} CP</span>
+                            <span>{(skin.priceCredits || 1200).toLocaleString()}C / {skin.priceCP || 250}CP</span>
                           </span>
                         ) : isEquipped ? (
                           <span className="px-2 py-0.5 rounded bg-amber-500 text-black text-[10px] font-mono-tactical font-black flex items-center space-x-1 shrink-0">
                             <Check className="w-3 h-3 stroke-[3]" />
-                            <span>EQUIPPED</span>
+                            <span>{trialLeft > 0 ? `TRIAL (${trialLeft}G)` : 'EQUIPPED'}</span>
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[10px] font-mono-tactical shrink-0">
-                            EQUIP
+                            {trialLeft > 0 ? `EQUIP (${trialLeft}G)` : 'EQUIP'}
                           </span>
                         )}
                       </div>

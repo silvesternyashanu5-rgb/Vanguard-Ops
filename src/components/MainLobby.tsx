@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { 
   Settings, 
   Mail, 
@@ -15,18 +15,28 @@ import {
   Backpack, 
   ArrowLeftRight, 
   Maximize2,
-  MapPin
+  MapPin,
+  Target,
+  User
 } from 'lucide-react';
-import { ArenaMap, GameMode, OperatorData, WeaponData } from '../types/game';
+import { ActiveScreenLayer, ArenaMap, GameMode, OperatorData, PlayerDbProfile, WeaponData } from '../types/game';
 import { LobbyViewer } from '../game/lobbyViewer';
 import { soundEngine } from '../audio/soundEngine';
+import { PWAInstallButton } from './PWAInstallButton';
+import { VanguardLogo } from './VanguardLogo';
+import { computeLevelFromXp } from '../utils/leveling';
+import { buildInboxNotices, MessagesModal } from './MessagesModal';
 
 interface MainLobbyProps {
   playerOperator: OperatorData;
   equippedWeapon: WeaponData;
   activeMap: ArenaMap;
   selectedMode: GameMode;
-  onOpenLayer: (layer: 'operators' | 'loadout' | 'settings' | 'maps' | 'store' | 'battlepass' | 'room_lobby' | 'deployment_prep' | 'ranked') => void;
+  profile: PlayerDbProfile;
+  accountEmail: string | null;
+  claimableMissionsCount: number;
+  onOpenLayer: (layer: ActiveScreenLayer) => void;
+  onOpenTraining?: () => void;
   onStartGame: () => void;
 }
 
@@ -35,29 +45,58 @@ export const MainLobby: React.FC<MainLobbyProps> = ({
   equippedWeapon,
   activeMap,
   selectedMode,
+  profile,
+  accountEmail,
+  claimableMissionsCount,
   onOpenLayer,
+  onOpenTraining,
   onStartGame,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<LobbyViewer | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [inboxToast, setInboxToast] = useState<string | null>(null);
+  const [showMessagesModal, setShowMessagesModal] = useState(false);
+  const [messagesTab, setMessagesTab] = useState<'inbox' | 'squad'>('inbox');
+  const [readNoticeIds, setReadNoticeIds] = useState<string[]>([]);
+
+  const credits = profile.credits;
+  const cashPoints = profile.cashPoints;
+  const levelInfo = useMemo(() => computeLevelFromXp(profile.xp), [profile.xp]);
+  const inboxNotices = useMemo(
+    () =>
+      buildInboxNotices({
+        profile,
+        claimableMissionsCount,
+        accountEmail,
+      }),
+    [profile, claimableMissionsCount, accountEmail]
+  );
+  const unreadInboxCount = useMemo(
+    () => inboxNotices.filter(n => !readNoticeIds.includes(n.id)).length,
+    [inboxNotices, readNoticeIds]
+  );
 
   // Initialize 3D Turntable in Background Center
   useEffect(() => {
     if (mountRef.current && !viewerRef.current) {
-      const viewer = new LobbyViewer(mountRef.current, playerOperator, equippedWeapon);
-      viewerRef.current = viewer;
-
-      const handleResize = () => viewer.handleResize();
-      window.addEventListener('resize', handleResize);
+      let viewer: LobbyViewer | null = null;
+      const handleResize = () => viewer?.handleResize();
+      try {
+        viewer = new LobbyViewer(mountRef.current, playerOperator, equippedWeapon, {
+          showUltimateBackdrop: true,
+        });
+        viewerRef.current = viewer;
+        window.addEventListener('resize', handleResize);
+      } catch (err) {
+        console.warn('3D lobby preview fallback active:', err);
+      }
 
       // Start atmospheric menu ambient music
       soundEngine.startAmbientLoop();
 
       return () => {
         window.removeEventListener('resize', handleResize);
-        viewer.dispose();
+        viewer?.dispose();
         viewerRef.current = null;
       };
     }
@@ -82,8 +121,8 @@ export const MainLobby: React.FC<MainLobbyProps> = ({
 
   const handleMailboxClick = () => {
     soundEngine.playUIClick('tab');
-    setInboxToast('Inbox: 6 supply drops claimed! +500 Credits added.');
-    setTimeout(() => setInboxToast(null), 3000);
+    setMessagesTab('inbox');
+    setShowMessagesModal(true);
   };
 
   return (
@@ -94,25 +133,44 @@ export const MainLobby: React.FC<MainLobbyProps> = ({
         className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing z-0" 
       />
 
-      {/* Atmospheric Background Vignette & Dusk Sky Gradients */}
-      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/60 pointer-events-none z-1" />
-      <div className="absolute top-0 right-1/4 w-96 h-96 rounded-full bg-red-600/15 blur-3xl pointer-events-none z-1" />
+      {/* Subtle Edge Vignette Framing the Realistic 3D Combat Terrace & HUD */}
+      <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-black/35 pointer-events-none z-1" />
 
-      {/* Inbox Toast Notification */}
-      {inboxToast && (
-        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-50 px-4 py-1.5 rounded bg-zinc-950/95 border border-amber-400 text-amber-300 text-xs font-mono-tactical font-bold shadow-xl animate-fadeIn">
-          {inboxToast}
-        </div>
-      )}
+      <MessagesModal
+        isOpen={showMessagesModal}
+        initialTab={messagesTab}
+        onClose={() => setShowMessagesModal(false)}
+        notices={inboxNotices}
+        readNoticeIds={readNoticeIds}
+        onMarkRead={id =>
+          setReadNoticeIds(prev => (prev.includes(id) ? prev : [...prev, id]))
+        }
+        onMarkAllRead={() => setReadNoticeIds(inboxNotices.map(n => n.id))}
+        playerOperator={playerOperator}
+        playerLevel={levelInfo.level}
+        activeMapId={activeMap.id}
+        onNavigateLayer={onOpenLayer}
+        onOpenTraining={onOpenTraining}
+      />
 
       {/* ========================================================================= */}
       {/* TOP HEADER CLUSTER (Profile, Currencies, Social, Settings, Battery)       */}
       {/* ========================================================================= */}
       <div className="relative z-10 px-3 pt-1.5 pb-1 lg:px-5 lg:pt-3 flex items-center justify-between gap-2 shrink-0">
-        {/* Top-Left: Player Profile Card & Currencies */}
+        {/* Top-Left: Game Logo, Player Profile Card & Currencies */}
         <div className="flex items-center space-x-2 min-w-0">
+          <div
+            className="flex items-center space-x-1.5 bg-black/70 border border-amber-500/40 px-1.5 py-1 sm:px-2 rounded-sm clip-tactical-sm backdrop-blur-xs shrink-0"
+            title="Vanguard Ops"
+          >
+            <VanguardLogo size={30} className="w-6 h-6 sm:w-7 sm:h-7 lg:w-8 lg:h-8 shrink-0" />
+            <span className="hidden xl:inline font-heading font-black text-xs tracking-wider text-amber-400 uppercase">
+              VANGUARD
+            </span>
+          </div>
           <div 
-            onClick={() => onOpenLayer('operators')}
+            onClick={() => onOpenLayer('profile')}
+            title="View Account Profile"
             className="flex items-center space-x-2 bg-black/65 border border-zinc-700/80 p-1 pr-2.5 lg:p-1.5 lg:pr-4 rounded-sm clip-tactical-sm cursor-pointer hover:border-amber-400 transition-all backdrop-blur-xs group shrink-0"
           >
             {/* Avatar Emblem */}
@@ -129,38 +187,55 @@ export const MainLobby: React.FC<MainLobbyProps> = ({
             }`}>
               {playerOperator.id === 'saitama' ? 'OPM' : playerOperator.id === 'son_goku' ? 'DBZ' : playerOperator.id === 'superman' ? 'SM' : playerOperator.id === 'maxwell_shodron' ? 'MS' : playerOperator.name.slice(0, 2).toUpperCase()}
             </div>
-            {/* Nickname & Level */}
-            <div>
+            {/* Room / Callsign & Level */}
+            <div className="min-w-0">
               <div className="flex items-center space-x-1.5">
-                <span className="font-heading font-bold text-xs lg:text-sm tracking-wide text-white uppercase group-hover:text-amber-400">
-                  {playerOperator.name}
+                <span className="font-heading font-bold text-xs lg:text-sm tracking-wide text-white uppercase group-hover:text-amber-400 truncate max-w-[110px] sm:max-w-[150px]">
+                  {profile.displayName}
                 </span>
-                <span className="text-[9px] lg:text-[10px] font-mono-tactical text-amber-400 font-bold px-1 bg-amber-500/20 rounded border border-amber-500/40 whitespace-nowrap">
-                  {playerOperator.id === 'saitama' ? 'LIMITER: BROKEN' : playerOperator.id === 'son_goku' ? 'SAIYAN GOD' : playerOperator.id === 'superman' ? 'MAN OF STEEL' : playerOperator.id === 'maxwell_shodron' ? 'ARCHMAGE' : 'LV. 99'}
+                <span
+                  className="text-[9px] lg:text-[10px] font-mono-tactical text-amber-400 font-bold px-1 bg-amber-500/20 rounded border border-amber-500/40 whitespace-nowrap"
+                  title={`${levelInfo.xpIntoLevel} / ${levelInfo.currentLevelXp} XP`}
+                >
+                  LV. {levelInfo.level}
                 </span>
               </div>
+              <div className="text-[9px] font-mono-tactical text-zinc-400 truncate leading-none mt-0.5">
+                {playerOperator.name}
+              </div>
               {/* XP Bar */}
-              <div className="w-20 lg:w-28 h-1 lg:h-1.5 bg-zinc-800 rounded-full mt-0.5 lg:mt-1 overflow-hidden border border-zinc-700">
-                <div className="h-full bg-amber-400 w-full animate-pulse" />
+              <div
+                className="w-20 lg:w-28 h-1 lg:h-1.5 bg-zinc-800 rounded-full mt-0.5 lg:mt-1 overflow-hidden border border-zinc-700"
+                title={`${levelInfo.progressPercent}% to LV. ${levelInfo.level + 1}`}
+              >
+                <div
+                  className="h-full bg-amber-400 transition-all duration-500"
+                  style={{ width: `${levelInfo.progressPercent}%` }}
+                />
               </div>
             </div>
           </div>
 
-          {/* Currencies: Credits & COD Points */}
+          {/* Currencies: Credits & Cash Points (CP) */}
           <div className="flex items-center space-x-1.5 shrink-0">
             {/* Credits (C) */}
-            <div className="flex items-center space-x-1 px-2 py-0.5 lg:px-3 lg:py-1 bg-black/65 border border-zinc-700/80 rounded-sm clip-tactical-sm text-[11px] lg:text-xs font-mono-tactical backdrop-blur-xs">
+            <div
+              onClick={() => onOpenLayer('daily_missions')}
+              className="flex items-center space-x-1 px-2 py-0.5 lg:px-3 lg:py-1 bg-black/65 border border-zinc-700/80 hover:border-amber-400 rounded-sm clip-tactical-sm text-[11px] lg:text-xs font-mono-tactical backdrop-blur-xs cursor-pointer transition-all"
+              title="Credits — Earn from Daily Missions & Matches"
+            >
               <span className="w-3.5 h-3.5 lg:w-4 lg:h-4 rounded-full bg-zinc-700 text-[9px] flex items-center justify-center font-bold text-zinc-300">C</span>
-              <span className="font-bold text-zinc-200">40,334</span>
+              <span className="font-bold text-zinc-200">{credits.toLocaleString()}</span>
             </div>
 
-            {/* COD Points (CP) with + button */}
+            {/* Cash Points (CP) with + button */}
             <div 
               onClick={() => onOpenLayer('store')}
               className="flex items-center space-x-1 px-2 py-0.5 lg:px-2.5 lg:py-1 bg-black/65 border border-amber-500/40 rounded-sm clip-tactical-sm text-[11px] lg:text-xs font-mono-tactical cursor-pointer hover:border-amber-400 transition-all backdrop-blur-xs group"
+              title="Cash Points (CP) — Unlock Heroes & Forms in Store"
             >
               <span className="w-3.5 h-3.5 lg:w-4 lg:h-4 rounded-full bg-amber-500 text-[9px] flex items-center justify-center font-bold text-black">CP</span>
-              <span className="font-bold text-amber-400">1,250</span>
+              <span className="font-bold text-amber-400">{cashPoints.toLocaleString()}</span>
               <span className="w-3.5 h-3.5 lg:w-4 lg:h-4 rounded bg-amber-500/20 text-amber-400 flex items-center justify-center text-xs group-hover:bg-amber-500 group-hover:text-black transition-colors">
                 <Plus className="w-2.5 h-2.5 lg:w-3 lg:h-3" />
               </span>
@@ -168,8 +243,17 @@ export const MainLobby: React.FC<MainLobbyProps> = ({
           </div>
         </div>
 
-        {/* Top-Right: Mailbox, Friends, Settings, Fullscreen, Battery */}
+        {/* Top-Right: Install App, Battle Pass, Mailbox, Friends, Settings, Fullscreen */}
         <div className="flex items-center space-x-1.5 shrink-0">
+          <PWAInstallButton />
+          <button 
+            onClick={() => onOpenLayer('profile')}
+            className="w-7 h-7 lg:w-8 lg:h-8 rounded bg-black/65 border border-zinc-700 hover:border-amber-400 flex items-center justify-center text-zinc-300 hover:text-amber-400 transition-colors backdrop-blur-xs"
+            title="Account Profile"
+          >
+            <User className="w-3.5 h-3.5 lg:w-4 lg:h-4 text-amber-400" />
+          </button>
+
           <button 
             onClick={() => onOpenLayer('battlepass')}
             className="w-7 h-7 lg:w-8 lg:h-8 rounded bg-black/65 border border-zinc-700 hover:border-amber-400 flex items-center justify-center text-zinc-300 hover:text-amber-400 transition-colors backdrop-blur-xs"
@@ -181,12 +265,14 @@ export const MainLobby: React.FC<MainLobbyProps> = ({
           <button 
             onClick={handleMailboxClick}
             className="relative w-7 h-7 lg:w-8 lg:h-8 rounded bg-black/65 border border-zinc-700 hover:border-amber-400 flex items-center justify-center text-zinc-300 hover:text-white transition-colors backdrop-blur-xs"
-            title="Mailbox"
+            title="Messages & Command Inbox"
           >
             <Mail className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
-            <span className="absolute -top-1 -right-1 w-3.5 h-3.5 lg:w-4 lg:h-4 bg-amber-500 text-black rounded-full text-[8px] lg:text-[9px] font-mono-tactical font-black flex items-center justify-center">
-              6
-            </span>
+            {unreadInboxCount > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-[14px] h-3.5 lg:min-w-[16px] lg:h-4 px-0.5 bg-amber-500 text-black rounded-full text-[8px] lg:text-[9px] font-mono-tactical font-black flex items-center justify-center">
+                {unreadInboxCount}
+              </span>
+            )}
           </button>
 
           <button 
@@ -259,11 +345,37 @@ export const MainLobby: React.FC<MainLobbyProps> = ({
             </div>
             <div className="px-1.5 py-0.5 lg:px-2 lg:py-1 rounded bg-amber-500/20 border border-amber-500/50 text-[8px] lg:text-[10px] font-mono-tactical font-black text-amber-400 flex flex-col items-center shrink-0">
               <span>TIER</span>
-              <span className="text-[10px] lg:text-xs leading-none">15</span>
+              <span className="text-[10px] lg:text-xs leading-none">{levelInfo.battlePassTier}</span>
             </div>
           </div>
 
-          {/* Store & Arenas Quick Buttons */}
+          {/* Featured Card: Daily Missions Contract Board */}
+          <div 
+            onClick={() => onOpenLayer('daily_missions')}
+            className="relative p-1.5 lg:p-2.5 rounded bg-zinc-950/85 border border-emerald-500/50 hover:border-emerald-400 cursor-pointer clip-tactical-sm transition-all group backdrop-blur-xs flex items-center justify-between gap-1.5 shrink-0 shadow-md"
+          >
+            <div className="min-w-0">
+              <span className="text-[8px] lg:text-[9px] font-mono-tactical text-emerald-400 uppercase font-bold flex items-center space-x-1 leading-none">
+                <Target className="w-2.5 h-2.5 lg:w-3 lg:h-3 text-emerald-400" />
+                <span>EARN CREDITS &amp; CP</span>
+              </span>
+              <h4 className="font-heading font-black text-[11px] lg:text-xs text-white uppercase group-hover:text-emerald-300 leading-tight mt-0.5 truncate">
+                DAILY MISSIONS
+              </h4>
+            </div>
+            <div className={`px-1.5 py-0.5 lg:px-2 lg:py-1 rounded text-[8px] lg:text-[10px] font-mono-tactical font-black flex flex-col items-center shrink-0 border ${
+              claimableMissionsCount > 0
+                ? 'bg-emerald-500/25 border-emerald-400 text-emerald-300 animate-pulse'
+                : 'bg-zinc-900 border-zinc-700 text-zinc-400'
+            }`}>
+              <span>{claimableMissionsCount > 0 ? 'CLAIM' : 'TASKS'}</span>
+              <span className="text-[10px] lg:text-xs leading-none">
+                {claimableMissionsCount > 0 ? claimableMissionsCount : 'OPEN'}
+              </span>
+            </div>
+          </div>
+
+          {/* Store, Arenas & Training Quick Buttons */}
           <div className="grid grid-cols-2 gap-1.5 shrink-0">
             <button 
               onClick={() => onOpenLayer('store')}
@@ -284,6 +396,20 @@ export const MainLobby: React.FC<MainLobbyProps> = ({
               </span>
             </button>
           </div>
+
+          {onOpenTraining && (
+            <button
+              onClick={onOpenTraining}
+              className="w-full py-1.5 lg:py-2 px-2.5 rounded bg-cyan-950/75 border border-cyan-500/50 hover:border-cyan-300 flex items-center justify-between transition-all text-cyan-200 shrink-0"
+            >
+              <span className="font-heading font-black text-[10px] lg:text-xs uppercase tracking-wider">
+                TRAINING CENTER
+              </span>
+              <span className="text-[9px] font-mono-tactical text-emerald-300 font-bold">
+                SAFE MODE
+              </span>
+            </button>
+          )}
         </div>
 
         {/* Right Side: Ranked Match (1v1 Ladder) & Multiplayer (FFA 3+ / 1v1) */}
@@ -351,9 +477,13 @@ export const MainLobby: React.FC<MainLobbyProps> = ({
         <div className="flex items-center space-x-1.5 lg:space-x-2">
           {/* Chat Icon Button */}
           <button 
-            onClick={() => onOpenLayer('room_lobby')}
+            onClick={() => {
+              soundEngine.playUIClick('tab');
+              setMessagesTab('squad');
+              setShowMessagesModal(true);
+            }}
             className="w-8 h-8 lg:w-10 lg:h-10 rounded bg-black/75 border border-zinc-700 hover:border-amber-400 flex items-center justify-center text-zinc-300 hover:text-white transition-colors backdrop-blur-xs shrink-0"
-            title="World Comms Chat"
+            title="Squad Messages & Chat"
           >
             <MessageSquare className="w-4 h-4 lg:w-5 lg:h-5" />
           </button>

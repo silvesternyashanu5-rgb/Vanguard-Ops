@@ -37,86 +37,107 @@ export function buildArenaMap(mapData: ArenaMap): BuiltMap {
   const slabMaps = getConcreteSlabMaps(mapData.groundColor);
   const groundGeo = new THREE.PlaneGeometry(mapData.mapSize.x, mapData.mapSize.z, segX, segZ);
 
-  // Initialize vertex colors so crater deformation visibly chars/cracks outward
-  const vCount = groundGeo.attributes.position.count;
+  const halfX = mapData.mapSize.x / 2;
+  const halfZ = mapData.mapSize.z / 2;
+  const isMoon = mapData.theme === 'the_moon';
+
+  // Initialize vertex colors (and sculpt craters/maria dunes for The Moon)
+  const posAttr = groundGeo.attributes.position as THREE.BufferAttribute;
+  const vCount = posAttr.count;
   const vColors = new Float32Array(vCount * 3);
   for (let i = 0; i < vCount; i++) {
-    const shade = 0.94 + Math.random() * 0.1;
+    let shade = 0.94 + Math.random() * 0.1;
+    if (isMoon) {
+      const vx = posAttr.getX(i);
+      const vz = -posAttr.getY(i);
+      const elev = sampleMoonElevation(vx, vz);
+      posAttr.setZ(i, elev);
+      // Darker mare basalt in crater bowls, brighter highland dust on crater rims
+      shade = THREE.MathUtils.clamp(0.76 + elev * 0.28 + (Math.random() - 0.5) * 0.05, 0.54, 1.12);
+    }
     vColors[i * 3] = shade;
-    vColors[i * 3 + 1] = shade;
-    vColors[i * 3 + 2] = shade;
+    vColors[i * 3 + 1] = shade * (isMoon ? 1.01 : 1.0);
+    vColors[i * 3 + 2] = shade * (isMoon ? 1.04 : 1.0);
+  }
+  if (isMoon) {
+    posAttr.needsUpdate = true;
+    groundGeo.computeVertexNormals();
   }
   groundGeo.setAttribute('color', new THREE.BufferAttribute(vColors, 3));
 
   const groundMat = new THREE.MeshStandardMaterial({
     map: slabMaps.map,
     normalMap: slabMaps.normalMap,
-    normalScale: new THREE.Vector2(1.4, 1.4),
+    normalScale: new THREE.Vector2(isMoon ? 1.75 : 1.4, isMoon ? 1.75 : 1.4),
     bumpMap: slabMaps.bumpMap,
-    bumpScale: 0.03,
+    bumpScale: isMoon ? 0.05 : 0.03,
     roughnessMap: slabMaps.roughnessMap,
     vertexColors: true,
-    roughness: mapData.theme === 'midnight_warehouse' ? 0.55 : 0.9,
-    metalness: mapData.theme === 'cyber_neon' ? 0.16 : 0.04,
-    envMapIntensity: 0.35,
+    roughness: isMoon ? 0.97 : mapData.theme === 'midnight_warehouse' ? 0.55 : 0.9,
+    metalness: mapData.theme === 'cyber_neon' ? 0.16 : 0.03,
+    envMapIntensity: isMoon ? 0.16 : 0.35,
   });
   const ground = new THREE.Mesh(groundGeo, groundMat);
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   group.add(ground);
 
-  // Boundary walls (Poured architectural concrete perimeter walls with seam/tie-hole relief)
-  const wallTint =
-    mapData.theme === 'dust_district'
-      ? '#7c6448'
-      : mapData.theme === 'planet_namek'
-      ? '#3d5855'
-      : '#4b4f56';
-  const wallMaps = getConcreteWallMaps(wallTint);
-  const wallMat = new THREE.MeshStandardMaterial({
-    map: wallMaps.map,
-    normalMap: wallMaps.normalMap,
-    normalScale: new THREE.Vector2(1.3, 1.3),
-    bumpMap: wallMaps.bumpMap,
-    bumpScale: 0.035,
-    roughness: 0.92,
-    metalness: 0.05,
-    envMapIntensity: 0.3,
-  });
+  if (isMoon) {
+    // Natural low lunar crater-rim ridge perimeter so deep space & Earthrise stay panoramic!
+    buildMoonPerimeterRidges(group, obstacles, halfX, halfZ);
+  } else {
+    // Boundary walls (Poured architectural concrete perimeter walls with seam/tie-hole relief)
+    const wallTint =
+      mapData.theme === 'dust_district'
+        ? '#7c6448'
+        : mapData.theme === 'planet_namek'
+        ? '#3d5855'
+        : '#4b4f56';
+    const wallMaps = getConcreteWallMaps(wallTint);
+    const wallMat = new THREE.MeshStandardMaterial({
+      map: wallMaps.map,
+      normalMap: wallMaps.normalMap,
+      normalScale: new THREE.Vector2(1.3, 1.3),
+      bumpMap: wallMaps.bumpMap,
+      bumpScale: 0.035,
+      roughness: 0.92,
+      metalness: 0.05,
+      envMapIntensity: 0.3,
+    });
 
-  const halfX = mapData.mapSize.x / 2;
-  const halfZ = mapData.mapSize.z / 2;
-  const wallHeight = 5.0;
-  const wallThickness = 2;
+    const wallHeight = 5.0;
+    const wallThickness = 2;
 
-  // North, South, East, West walls (scale UV coordinates cleanly to avoid texture stretching)
-  const wallConfigs = [
-    { size: [mapData.mapSize.x, wallHeight, wallThickness], pos: [0, wallHeight / 2, -halfZ], repU: mapData.mapSize.x / 16 },
-    { size: [mapData.mapSize.x, wallHeight, wallThickness], pos: [0, wallHeight / 2, halfZ], repU: mapData.mapSize.x / 16 },
-    { size: [wallThickness, wallHeight, mapData.mapSize.z], pos: [-halfX, wallHeight / 2, 0], repU: mapData.mapSize.z / 16 },
-    { size: [wallThickness, wallHeight, mapData.mapSize.z], pos: [halfX, wallHeight / 2, 0], repU: mapData.mapSize.z / 16 },
-  ];
+    const wallConfigs = [
+      { size: [mapData.mapSize.x, wallHeight, wallThickness], pos: [0, wallHeight / 2, -halfZ], repU: mapData.mapSize.x / 16 },
+      { size: [mapData.mapSize.x, wallHeight, wallThickness], pos: [0, wallHeight / 2, halfZ], repU: mapData.mapSize.x / 16 },
+      { size: [wallThickness, wallHeight, mapData.mapSize.z], pos: [-halfX, wallHeight / 2, 0], repU: mapData.mapSize.z / 16 },
+      { size: [wallThickness, wallHeight, mapData.mapSize.z], pos: [halfX, wallHeight / 2, 0], repU: mapData.mapSize.z / 16 },
+    ];
 
-  wallConfigs.forEach(cfg => {
-    const wGeo = new THREE.BoxGeometry(cfg.size[0], cfg.size[1], cfg.size[2]);
-    const uvAttr = wGeo.attributes.uv as THREE.BufferAttribute;
-    for (let u = 0; u < uvAttr.count; u++) {
-      uvAttr.setX(u, uvAttr.getX(u) * cfg.repU);
-    }
-    uvAttr.needsUpdate = true;
+    wallConfigs.forEach(cfg => {
+      const wGeo = new THREE.BoxGeometry(cfg.size[0], cfg.size[1], cfg.size[2]);
+      const uvAttr = wGeo.attributes.uv as THREE.BufferAttribute;
+      for (let u = 0; u < uvAttr.count; u++) {
+        uvAttr.setX(u, uvAttr.getX(u) * cfg.repU);
+      }
+      uvAttr.needsUpdate = true;
 
-    const wMesh = new THREE.Mesh(wGeo, wallMat);
-    wMesh.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
-    wMesh.receiveShadow = true;
-    wMesh.castShadow = true;
-    group.add(wMesh);
+      const wMesh = new THREE.Mesh(wGeo, wallMat);
+      wMesh.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
+      wMesh.receiveShadow = true;
+      wMesh.castShadow = true;
+      group.add(wMesh);
 
-    const box = new THREE.Box3().setFromObject(wMesh);
-    obstacles.push({ box, type: 'wall' });
-  });
+      const box = new THREE.Box3().setFromObject(wMesh);
+      obstacles.push({ box, type: 'wall' });
+    });
+  }
 
   // 2. Predefined Map Layouts & Props
-  if (mapData.theme === 'city_z') {
+  if (mapData.theme === 'the_moon') {
+    buildMoonArena(group, obstacles, spawnPoints, halfX, halfZ);
+  } else if (mapData.theme === 'city_z') {
     buildCityZ(group, obstacles, spawnPoints, halfX, halfZ);
   } else if (mapData.theme === 'tournament_arena') {
     buildTournamentArena(group, obstacles, spawnPoints, halfX, halfZ);
@@ -831,6 +852,301 @@ function buildPlanetNamek(
 }
 
 // -------------------------------------------------------------
+// MAP 7: THE MOON - Tycho Lunar Impact Crater & Outpost
+// -------------------------------------------------------------
+const LUNAR_CRATERS: Array<{ x: number; z: number; r: number; depth: number }> = [
+  { x: 0, z: 0, r: 15.5, depth: 1.05 },
+  { x: -24, z: -22, r: 10.5, depth: 0.78 },
+  { x: 25, z: 22, r: 11.0, depth: 0.82 },
+  { x: -22, z: 24, r: 8.5, depth: 0.65 },
+  { x: 23, z: -24, r: 9.2, depth: 0.7 },
+  { x: -11, z: 13, r: 5.5, depth: 0.42 },
+  { x: 12, z: -12, r: 5.2, depth: 0.4 },
+];
+
+function sampleMoonElevation(x: number, z: number): number {
+  let elev = Math.sin(x * 0.085) * Math.cos(z * 0.085) * 0.28 + Math.sin((x + z) * 0.045) * 0.14;
+  for (let i = 0; i < LUNAR_CRATERS.length; i++) {
+    const c = LUNAR_CRATERS[i];
+    const dist = Math.hypot(x - c.x, z - c.z);
+    if (dist < c.r) {
+      const n = dist / c.r;
+      if (n < 0.72) {
+        elev -= c.depth * Math.cos((n / 0.72) * (Math.PI * 0.5));
+      } else {
+        elev += c.depth * 0.36 * Math.sin(((n - 0.72) / 0.28) * Math.PI);
+      }
+    }
+  }
+  return THREE.MathUtils.clamp(elev, -1.35, 0.95);
+}
+
+function makeBasaltRockGeometry(radius: number, seed: number): THREE.IcosahedronGeometry {
+  const geo = new THREE.IcosahedronGeometry(radius, 1);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i);
+    const vy = pos.getY(i);
+    const vz = pos.getZ(i);
+    const noise = 0.76 + 0.38 * Math.abs(Math.sin(seed * 13.7 + vx * 3.1 + vy * 5.3 + vz * 2.7));
+    pos.setXYZ(i, vx * noise, vy * (vy < 0 ? 0.68 : noise * 0.92), vz * (0.82 + ((i + seed) % 3) * 0.12));
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildMoonPerimeterRidges(
+  group: THREE.Group,
+  obstacles: MapObstacle[],
+  halfX: number,
+  halfZ: number
+) {
+  const ridgeMat = new THREE.MeshStandardMaterial({
+    color: '#6b7280',
+    normalMap: getRockNormalMap(),
+    normalScale: new THREE.Vector2(1.4, 1.4),
+    bumpMap: getRockBumpMap(),
+    bumpScale: 0.04,
+    roughness: 0.96,
+    metalness: 0.04,
+    flatShading: true,
+    envMapIntensity: 0.14,
+  });
+
+  // Low crater-rim rock mounds along the perimeter so the starfield & Earthrise stay wide open
+  const sides = [
+    { axis: 'x', fixedZ: -halfZ },
+    { axis: 'x', fixedZ: halfZ },
+    { axis: 'z', fixedX: -halfX },
+    { axis: 'z', fixedX: halfX },
+  ];
+
+  sides.forEach((side, sIdx) => {
+    const span = side.axis === 'x' ? halfX * 2 : halfZ * 2;
+    const segments = 14;
+    for (let i = 0; i <= segments; i++) {
+      const t = (i / segments - 0.5) * span;
+      const x = side.axis === 'x' ? t : side.fixedX!;
+      const z = side.axis === 'x' ? side.fixedZ! : t;
+      const rad = 2.6 + ((i * 7 + sIdx * 3) % 5) * 0.45;
+      const geo = makeBasaltRockGeometry(rad, i + sIdx * 19);
+      const ridge = new THREE.Mesh(geo, ridgeMat);
+      const groundY = sampleMoonElevation(x, z);
+      ridge.position.set(x, groundY + rad * 0.35, z);
+      ridge.scale.set(1.35, 0.72, 1.35);
+      ridge.rotation.y = (i * 0.85 + sIdx) % Math.PI;
+      ridge.castShadow = true;
+      ridge.receiveShadow = true;
+      group.add(ridge);
+    }
+  });
+
+  // Invisible boundary containment boxes along map edges to keep fighters inside arena
+  const boundH = 18;
+  const boundT = 2;
+  const bounds = [
+    { min: [-halfX - 2, -2, -halfZ - boundT], max: [halfX + 2, boundH, -halfZ + 0.4] },
+    { min: [-halfX - 2, -2, halfZ - 0.4], max: [halfX + 2, boundH, halfZ + boundT] },
+    { min: [-halfX - boundT, -2, -halfZ - 2], max: [-halfX + 0.4, boundH, halfZ + 2] },
+    { min: [halfX - 0.4, -2, -halfZ - 2], max: [halfX + boundT, boundH, halfZ + 2] },
+  ];
+  bounds.forEach(b => {
+    obstacles.push({
+      box: new THREE.Box3(
+        new THREE.Vector3(b.min[0], b.min[1], b.min[2]),
+        new THREE.Vector3(b.max[0], b.max[1], b.max[2])
+      ),
+      type: 'wall',
+    });
+  });
+}
+
+function buildMoonArena(
+  group: THREE.Group,
+  obstacles: MapObstacle[],
+  spawns: THREE.Vector3[],
+  _halfX: number,
+  _halfZ: number
+) {
+  const basaltMat = new THREE.MeshStandardMaterial({
+    color: '#646b75',
+    normalMap: getRockNormalMap(),
+    normalScale: new THREE.Vector2(1.4, 1.4),
+    bumpMap: getRockBumpMap(),
+    bumpScale: 0.04,
+    roughness: 0.95,
+    metalness: 0.05,
+    flatShading: true,
+    envMapIntensity: 0.18,
+  });
+  const alloyMat = new THREE.MeshStandardMaterial({
+    color: '#cbd5e1',
+    roughness: 0.34,
+    metalness: 0.82,
+    envMapIntensity: 0.55,
+  });
+  const kaptonGoldMat = new THREE.MeshStandardMaterial({
+    color: '#eab308',
+    roughness: 0.25,
+    metalness: 0.92,
+    envMapIntensity: 0.65,
+  });
+  const solarMat = new THREE.MeshStandardMaterial({
+    color: '#0f172a',
+    emissive: '#0284c7',
+    emissiveIntensity: 0.35,
+    roughness: 0.16,
+    metalness: 0.78,
+  });
+  const beaconMat = new THREE.MeshStandardMaterial({
+    color: '#38bdf8',
+    emissive: '#38bdf8',
+    emissiveIntensity: 2.8,
+    roughness: 0.1,
+  });
+
+  // 1. Derelict Lunar Research Outpost (West Quadrant: pressurized cylinder module, gold foil truss, solar wing, walkable roof)
+  const outX = -19;
+  const outZ = -4;
+  const outGround = sampleMoonElevation(outX, outZ);
+
+  const outpostGroup = new THREE.Group();
+  outpostGroup.position.set(outX, outGround, outZ);
+
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(10.5, 1.2, 13.0), alloyMat);
+  deck.position.set(0, 0.6, 0);
+  deck.castShadow = true;
+  deck.receiveShadow = true;
+  outpostGroup.add(deck);
+
+  const habCore = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.7, 9.2, 16), alloyMat);
+  habCore.rotation.x = Math.PI / 2;
+  habCore.position.set(-1.2, 2.8, 0);
+  habCore.castShadow = true;
+  habCore.receiveShadow = true;
+  outpostGroup.add(habCore);
+
+  const thermalBand = new THREE.Mesh(new THREE.CylinderGeometry(2.74, 2.74, 2.4, 16), kaptonGoldMat);
+  thermalBand.rotation.x = Math.PI / 2;
+  thermalBand.position.set(-1.2, 2.8, 1.5);
+  outpostGroup.add(thermalBand);
+
+  const solarWing = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.14, 3.2), solarMat);
+  solarWing.position.set(-1.2, 4.9, -2.5);
+  solarWing.rotation.x = 0.25;
+  solarWing.castShadow = true;
+  outpostGroup.add(solarWing);
+
+  const radarDish = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 0.25, 0.65, 16), alloyMat);
+  radarDish.position.set(2.4, 2.6, -4.2);
+  radarDish.rotation.x = 0.55;
+  outpostGroup.add(radarDish);
+
+  group.add(outpostGroup);
+  obstacles.push({
+    box: new THREE.Box3(
+      new THREE.Vector3(outX - 5.25, outGround - 1, outZ - 6.5),
+      new THREE.Vector3(outX + 5.25, outGround + 5.2, outZ + 6.5)
+    ),
+    type: 'building',
+  });
+
+  // Walkable Ramp leading up onto the Outpost Deck
+  const rampMesh = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.35, 6.2), alloyMat);
+  rampMesh.position.set(outX + 6.8, outGround + 0.65, outZ + 2.8);
+  rampMesh.rotation.z = 0.22;
+  rampMesh.castShadow = true;
+  rampMesh.receiveShadow = true;
+  group.add(rampMesh);
+  obstacles.push({
+    box: new THREE.Box3().setFromObject(rampMesh),
+    obb: createOrientedBoxCollider(rampMesh.position, rampMesh.rotation, 4.2, 0.35, 6.2),
+    isWalkableRamp: true,
+    type: 'ramp',
+  });
+
+  // 2. Orbital Gravity Signal Beacon (East Overlook)
+  const bX = 21;
+  const bZ = 4;
+  const bGround = sampleMoonElevation(bX, bZ);
+  const beaconPlinth = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 4.6, 1.4, 12), alloyMat);
+  beaconPlinth.position.set(bX, bGround + 0.7, bZ);
+  beaconPlinth.castShadow = true;
+  beaconPlinth.receiveShadow = true;
+  group.add(beaconPlinth);
+  obstacles.push({
+    box: new THREE.Box3().setFromObject(beaconPlinth),
+    cylinder: { x: bX, z: bZ, radius: 4.1, minY: bGround - 1, maxY: bGround + 1.4 },
+    type: 'cylinder',
+  });
+
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.42, 6.2, 10), kaptonGoldMat);
+  mast.position.set(bX, bGround + 4.4, bZ);
+  mast.castShadow = true;
+  group.add(mast);
+  obstacles.push({
+    box: new THREE.Box3().setFromObject(mast),
+    cylinder: { x: bX, z: bZ, radius: 0.48, minY: bGround + 1.4, maxY: bGround + 7.5 },
+    type: 'cylinder',
+  });
+
+  const beaconOrb = new THREE.Mesh(new THREE.OctahedronGeometry(0.68, 0), beaconMat);
+  beaconOrb.position.set(bX, bGround + 7.9, bZ);
+  group.add(beaconOrb);
+
+  // 3. Faceted Basalt Crater Monoliths & Cover Boulders
+  const boulders: Array<[number, number, number, number]> = [
+    [-9.5, -13.5, 2.3, 1.45],
+    [10.5, 13.5, 2.5, 1.65],
+    [12.5, -15.5, 2.0, 1.35],
+    [-12.0, 15.5, 2.2, 1.45],
+    [0, -22, 2.8, 1.75],
+    [0, 22, 2.8, 1.75],
+    [-28, 14, 2.4, 1.5],
+    [28, -14, 2.4, 1.5],
+    [-8, 0.5, 1.55, 1.15],
+    [8.5, -0.5, 1.55, 1.15],
+  ];
+
+  boulders.forEach(([bx, bz, rad, sy], idx) => {
+    const gy = sampleMoonElevation(bx, bz);
+    const geo = makeBasaltRockGeometry(rad, idx + 41);
+    const mesh = new THREE.Mesh(geo, basaltMat);
+    mesh.position.set(bx, gy + sy * rad * 0.48, bz);
+    mesh.scale.set(1.1, sy * 0.65, 0.95);
+    mesh.rotation.y = idx * 0.72;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+
+    obstacles.push({
+      box: new THREE.Box3().setFromObject(mesh),
+      cylinder: {
+        x: bx,
+        z: bz,
+        radius: rad * 0.92,
+        minY: gy - 1.0,
+        maxY: gy + rad * sy * 1.15,
+      },
+      type: 'cylinder',
+    });
+  });
+
+  // Ground-synced lunar spawn points clear of structures & craters
+  const rawSpawns: Array<[number, number]> = [
+    [-26, -24],
+    [26, 24],
+    [-25, 25],
+    [25, -25],
+    [0, -9],
+    [0, 10],
+  ];
+  rawSpawns.forEach(([sx, sz]) => {
+    spawns.push(new THREE.Vector3(sx, Math.max(0, sampleMoonElevation(sx, sz)) + 0.08, sz));
+  });
+}
+
+// -------------------------------------------------------------
 // PROCEDURAL COMPOSITE VEGETATION & FOLIAGE BUILDER
 // Multi-part Tree Group (Root flare + Snap stump + Upper pivot + Branches + Multi-cluster foliage)
 // -------------------------------------------------------------
@@ -842,6 +1158,7 @@ function populateArenaFlora(
   halfX: number,
   halfZ: number
 ) {
+  if (mapData.theme === 'the_moon') return;
   const theme = mapData.theme;
 
   const barkHex =
@@ -1075,7 +1392,12 @@ function populateConcreteRubble(
   rockGeo.computeVertexNormals();
 
   const rockMat = new THREE.MeshStandardMaterial({
-    color: mapData.theme === 'planet_namek' ? '#36524e' : '#585b60',
+    color:
+      mapData.theme === 'planet_namek'
+        ? '#36524e'
+        : mapData.theme === 'the_moon'
+        ? '#737982'
+        : '#585b60',
     normalMap: getRockNormalMap(),
     normalScale: new THREE.Vector2(1.15, 1.15),
     bumpMap: getRockBumpMap(),
@@ -1083,7 +1405,7 @@ function populateConcreteRubble(
     roughness: 0.94,
     metalness: 0.04,
     flatShading: true,
-    envMapIntensity: 0.28,
+    envMapIntensity: mapData.theme === 'the_moon' ? 0.16 : 0.28,
   });
 
   // Soft dark radial AO contact shadow disk beneath each rock
@@ -1119,19 +1441,21 @@ function populateConcreteRubble(
   const dummy = new THREE.Object3D();
   const sDummy = new THREE.Object3D();
   const col = new THREE.Color();
+  const isMoon = mapData.theme === 'the_moon';
   for (let i = 0; i < count; i++) {
     // Deterministic spread across arena floor
     const rx = ((Math.sin(i * 78.233) * 43758.5453) % 1 + 1) % 1;
     const rz = ((Math.sin(i * 19.193) * 24634.6345) % 1 + 1) % 1;
     const x = (rx * 2 - 1) * (halfX - 3.5);
     const z = (rz * 2 - 1) * (halfZ - 3.5);
+    const groundElev = isMoon ? sampleMoonElevation(x, z) : 0;
 
     const scaleBase = 0.5 + ((i * 17) % 10) * 0.11;
     const sx = scaleBase * (0.95 + (i % 3) * 0.22);
     const sy = scaleBase * (0.58 + (i % 2) * 0.24);
     const sz = scaleBase * (0.88 + ((i + 1) % 3) * 0.2);
 
-    dummy.position.set(x, sy * 0.09, z);
+    dummy.position.set(x, groundElev + sy * 0.09, z);
     dummy.rotation.set(
       ((i * 13) % 7) * 0.18,
       ((i * 29) % 11) * 0.57,
@@ -1142,7 +1466,7 @@ function populateConcreteRubble(
     instancedRocks.setMatrixAt(i, dummy.matrix);
 
     // Grounded contact + directional shadow under each rock chunk
-    sDummy.position.set(x - sx * 0.12, 0.012, z + sz * 0.08);
+    sDummy.position.set(x - sx * 0.12, groundElev + 0.015, z + sz * 0.08);
     sDummy.rotation.set(-Math.PI / 2, 0, ((i * 29) % 11) * 0.57);
     sDummy.scale.set(sx * 1.15, sz * 0.95, 1);
     sDummy.updateMatrix();

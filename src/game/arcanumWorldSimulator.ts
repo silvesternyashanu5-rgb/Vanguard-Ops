@@ -99,6 +99,7 @@ export class ArcanumDynamicWorldSimulator {
 
   // SkyLayer state
   private skyDome: THREE.Mesh | null = null;
+  private earthMesh: THREE.Group | null = null;
   private skyUniforms: {
     uTime: { value: number };
     uTopColor: { value: THREE.Color };
@@ -108,6 +109,7 @@ export class ArcanumDynamicWorldSimulator {
     uShockwaveTime: { value: number };
     uShockwaveStrength: { value: number };
     uShockwaveOrigin: { value: THREE.Vector3 };
+    uIsMoon: { value: number };
   } | null = null;
   private clouds: VolumetricCloudCluster[] = [];
   private godRayGroup: THREE.Group | null = null;
@@ -144,6 +146,17 @@ export class ArcanumDynamicWorldSimulator {
   private debrisGeo: THREE.IcosahedronGeometry;
   private debrisConcreteMat: THREE.MeshStandardMaterial;
   private debrisEarthMat: THREE.MeshStandardMaterial;
+
+  // Self-repair state (Training Center)
+  private selfRepairEnabled: boolean = false;
+  private origGroundZ: Float32Array;
+  private origGroundRGB: Float32Array | null = null;
+  private terrainNeedsRepair: boolean = false;
+  private lastTerrainDamageTime: number = 0;
+  private snappedTimestamps: Map<string, number> = new Map();
+  private recoveringFloraScales: Map<string, number> = new Map();
+  private onWorldRepairedCallback?: () => void;
+  private lastRepairNotifyTime: number = -10;
 
   constructor(
     scene: THREE.Scene,
@@ -184,13 +197,38 @@ export class ArcanumDynamicWorldSimulator {
     });
 
     this.initSkyLayer();
-    this.initVolumetricClouds();
-    this.initVolumetricSunRays();
+    const groundGeo = this.groundMesh.geometry as THREE.BufferGeometry;
+    const gPos = groundGeo.attributes.position as THREE.BufferAttribute;
+    this.origGroundZ = new Float32Array(gPos.count);
+    for (let i = 0; i < gPos.count; i++) {
+      this.origGroundZ[i] = gPos.getZ(i);
+    }
+    const gCol = groundGeo.attributes.color as THREE.BufferAttribute | undefined;
+    if (gCol) {
+      this.origGroundRGB = new Float32Array(gCol.count * 3);
+      for (let i = 0; i < gCol.count; i++) {
+        this.origGroundRGB[i * 3] = gCol.getX(i);
+        this.origGroundRGB[i * 3 + 1] = gCol.getY(i);
+        this.origGroundRGB[i * 3 + 2] = gCol.getZ(i);
+      }
+    }
+
+    if (mapData.theme === 'the_moon') {
+      this.initEarthrisePlanet();
+    } else {
+      this.initVolumetricClouds();
+      this.initVolumetricSunRays();
+    }
     this.initAtmosphericEmbers();
   }
 
+  public setSelfRepairMode(enabled: boolean, onRepaired?: () => void): void {
+    this.selfRepairEnabled = enabled;
+    this.onWorldRepairedCallback = onRepaired;
+  }
+
   // ---------------------------------------------------------------------------
-  // 1. SKYLAYER: Dynamic Procedural Skybox + Shockwave Sky Ripple
+  // 1. SKYLAYER: Dynamic Procedural Skybox + Shockwave Sky Ripple (+ Space/Earthrise on Moon)
   // ---------------------------------------------------------------------------
   private initSkyLayer() {
     const topCol = this.baseSkyColor.clone().multiplyScalar(0.85);
@@ -205,6 +243,7 @@ export class ArcanumDynamicWorldSimulator {
       uShockwaveTime: { value: 99 },
       uShockwaveStrength: { value: 0 },
       uShockwaveOrigin: { value: new THREE.Vector3() },
+      uIsMoon: { value: this.mapData.theme === 'the_moon' ? 1.0 : 0.0 },
     };
 
     const skyMat = new THREE.ShaderMaterial({
@@ -228,21 +267,57 @@ export class ArcanumDynamicWorldSimulator {
         uniform float uShockwaveTime;
         uniform float uShockwaveStrength;
         uniform vec3 uShockwaveOrigin;
+        uniform float uIsMoon;
         varying vec3 vWorldPos;
+
+        float hash31(vec3 p) {
+          p = fract(p * vec3(443.897, 441.423, 437.195));
+          p += dot(p, p.yzx + 19.19);
+          return fract((p.x + p.y) * p.z);
+        }
 
         void main() {
           vec3 dir = normalize(vWorldPos);
           float h = clamp(dir.y, 0.0, 1.0);
-          vec3 sky = mix(uHorizonColor, uTopColor, pow(h, 0.58));
+          vec3 sky;
 
-          // Sun disc + Mie atmospheric halo
-          float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-          sky += uSunColor * pow(sunDot, 16.0) * 0.42;
-          sky += uSunColor * pow(sunDot, 140.0) * 1.1;
+          if (uIsMoon > 0.5) {
+            // Deep-space vacuum gradient + crisp twinkling multi-scale starfield + faint Milky Way band
+            sky = mix(vec3(0.025, 0.032, 0.055), vec3(0.002, 0.004, 0.012), pow(h, 0.35));
+
+            // Faint galactic nebula band
+            float band = exp(-pow((dir.y - 0.38 - dir.x * 0.25) * 4.5, 2.0));
+            sky += vec3(0.035, 0.055, 0.11) * band * smoothstep(0.02, 0.16, h);
+
+            // Multi-scale crisp stars above lunar horizon
+            vec3 cell1 = floor(dir * 165.0);
+            float n1 = hash31(cell1);
+            if (n1 > 0.991 && dir.y > -0.02) {
+              float twinkle = 0.72 + 0.28 * sin(uTime * 2.4 + n1 * 90.0);
+              vec3 starTint = mix(vec3(0.78, 0.88, 1.0), vec3(1.0, 0.94, 0.82), fract(n1 * 37.0));
+              sky += starTint * twinkle * 1.15;
+            }
+            vec3 cell2 = floor(dir * 310.0);
+            float n2 = hash31(cell2);
+            if (n2 > 0.995 && dir.y > 0.01) {
+              sky += vec3(0.85, 0.9, 1.0) * 0.65;
+            }
+
+            // Sharp un-hazed vacuum solar disc & crisp corona
+            float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
+            sky += uSunColor * pow(sunDot, 280.0) * 2.2;
+            sky += uSunColor * pow(sunDot, 48.0) * 0.22;
+          } else {
+            sky = mix(uHorizonColor, uTopColor, pow(h, 0.58));
+
+            // Sun disc + Mie atmospheric halo
+            float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
+            sky += uSunColor * pow(sunDot, 16.0) * 0.42;
+            sky += uSunColor * pow(sunDot, 140.0) * 1.1;
+          }
 
           // Skybox shockwave ripple distortion triggered by ON_HEAVY_PUNCH_IMPACT
           if (uShockwaveStrength > 0.005) {
-            vec3 waveDir = normalize(vWorldPos - uShockwaveOrigin);
             float distAngle = acos(clamp(dot(dir, normalize(vec3(uShockwaveOrigin.x, 20.0, uShockwaveOrigin.z))), -1.0, 1.0));
             float front = uShockwaveTime * 2.8;
             float ring = exp(-pow((distAngle - front) * 9.0, 2.0));
@@ -260,6 +335,87 @@ export class ArcanumDynamicWorldSimulator {
     this.skyDome = new THREE.Mesh(skyGeo, skyMat);
     this.skyDome.frustumCulled = false;
     this.scene.add(this.skyDome);
+  }
+
+  private initEarthrisePlanet() {
+    const earthCanvas = document.createElement('canvas');
+    earthCanvas.width = 512;
+    earthCanvas.height = 256;
+    const ctx = earthCanvas.getContext('2d')!;
+
+    // Deep orbital oceans
+    const seaGrad = ctx.createLinearGradient(0, 0, 0, 256);
+    seaGrad.addColorStop(0, '#072a6c');
+    seaGrad.addColorStop(0.5, '#0b4ca8');
+    seaGrad.addColorStop(1, '#08337a');
+    ctx.fillStyle = seaGrad;
+    ctx.fillRect(0, 0, 512, 256);
+
+    // Continental landmasses
+    ctx.fillStyle = '#2d7a47';
+    const blobs = [
+      [110, 88, 48, 34], [150, 138, 30, 44], [270, 78, 56, 32],
+      [300, 126, 36, 38], [385, 102, 42, 30], [410, 152, 28, 22],
+    ];
+    blobs.forEach(([cx, cy, rx, ry]) => {
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, 0.35, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    // Deserts & highlands accent
+    ctx.fillStyle = '#a1844d';
+    ctx.beginPath();
+    ctx.ellipse(285, 108, 22, 12, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Polar caps
+    ctx.fillStyle = '#f1f5f9';
+    ctx.fillRect(0, 0, 512, 16);
+    ctx.fillRect(0, 238, 512, 18);
+
+    // Swirling atmospheric cloud bands
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+    for (let i = 0; i < 42; i++) {
+      const cx = (i * 73) % 512;
+      const cy = 24 + ((i * 41) % 205);
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, 26 + (i % 4) * 14, 5 + (i % 3) * 3, 0.15, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const earthTex = new THREE.CanvasTexture(earthCanvas);
+    earthTex.colorSpace = THREE.SRGBColorSpace;
+
+    const planetGroup = new THREE.Group();
+    planetGroup.position.set(78, 38, -118);
+
+    const planetGeo = new THREE.SphereGeometry(18.5, 32, 24);
+    const planetMat = new THREE.MeshStandardMaterial({
+      map: earthTex,
+      roughness: 0.72,
+      metalness: 0.04,
+      emissive: '#0c4a6e',
+      emissiveIntensity: 0.32,
+    });
+    const planetMesh = new THREE.Mesh(planetGeo, planetMat);
+    planetMesh.rotation.z = 0.32;
+    planetGroup.add(planetMesh);
+
+    // Luminous Rayleigh blue atmospheric rim shell
+    const atmoGeo = new THREE.SphereGeometry(19.6, 32, 24);
+    const atmoMat = new THREE.MeshBasicMaterial({
+      color: '#38bdf8',
+      transparent: true,
+      opacity: 0.2,
+      blending: THREE.AdditiveBlending,
+      side: THREE.BackSide,
+      depthWrite: false,
+    });
+    const atmoMesh = new THREE.Mesh(atmoGeo, atmoMat);
+    planetGroup.add(atmoMesh);
+
+    this.earthMesh = planetGroup;
+    this.scene.add(this.earthMesh);
   }
 
   private initVolumetricClouds() {
@@ -375,15 +531,17 @@ export class ArcanumDynamicWorldSimulator {
     const emberColor =
       this.mapData.theme === 'planet_namek'
         ? '#6ee7b7'
+        : this.mapData.theme === 'the_moon'
+        ? '#cbd5e1'
         : this.mapData.theme === 'cyber_neon'
         ? '#38bdf8'
         : '#fb923c';
 
     const mat = new THREE.PointsMaterial({
       color: emberColor,
-      size: 0.18,
+      size: this.mapData.theme === 'the_moon' ? 0.12 : 0.18,
       transparent: true,
-      opacity: 0.72,
+      opacity: this.mapData.theme === 'the_moon' ? 0.52 : 0.72,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -446,6 +604,8 @@ export class ArcanumDynamicWorldSimulator {
     const dustColor =
       this.mapData.theme === 'planet_namek'
         ? '#5eead4'
+        : this.mapData.theme === 'the_moon'
+        ? '#cbd5e1'
         : this.mapData.theme === 'tournament_arena'
         ? '#e2e8f0'
         : '#a8a29e';
@@ -666,6 +826,8 @@ export class ArcanumDynamicWorldSimulator {
       posAttr.needsUpdate = true;
       if (colorAttr) colorAttr.needsUpdate = true;
       geo.computeVertexNormals();
+      this.terrainNeedsRepair = true;
+      this.lastTerrainDamageTime = this.worldTime;
     }
   }
 
@@ -780,6 +942,7 @@ export class ArcanumDynamicWorldSimulator {
       if (forceMagnitude > 85.0 && distanceFactor > 0.35) {
         // Structural threshold exceeded -> Trunk Snap & Fracture into Dynamic RigidBody
         flora.isSnapped = true;
+        this.snappedTimestamps.set(flora.id, this.worldTime);
         soundEngine.playTreeSnap();
 
         // Reparent upperPivot into scene world space at snap point (~0.9m high)
@@ -905,10 +1068,13 @@ export class ArcanumDynamicWorldSimulator {
       );
     }
 
-    // Subtle volumetric sun ray orientation & gentle shimmer
+    // Subtle volumetric sun ray orientation & slow Earthrise planet rotation
     if (this.godRayGroup) {
       this.godRayGroup.rotation.z = Math.sin(cycleAngle) * 0.16;
       this.godRayGroup.rotation.x = Math.cos(cycleAngle) * 0.12;
+    }
+    if (this.earthMesh) {
+      this.earthMesh.rotation.y += delta * 0.025;
     }
 
     // B. Volumetric Cloud Drift + Shockwave Parting Recovery
@@ -995,12 +1161,13 @@ export class ArcanumDynamicWorldSimulator {
       }
     }
 
-    // E. Cracked Concrete & Shattered Earth Debris
+    // E. Cracked Concrete & Shattered Earth Debris (0.38G low-gravity lunar arc on the_moon)
     const friction = ARCANUM_WORLD_CONFIG.GroundLayer.FrictionCoefficient;
+    const gravScale = this.mapData.theme === 'the_moon' ? 0.38 : 1.0;
     for (let i = this.debrisChunks.length - 1; i >= 0; i--) {
       const d = this.debrisChunks[i];
       d.life += delta;
-      d.vel.y -= 20.0 * delta;
+      d.vel.y -= 20.0 * gravScale * delta;
       d.mesh.position.addScaledVector(d.vel, delta);
       d.mesh.rotation.x += d.rotVel.x * delta;
       d.mesh.rotation.y += d.rotVel.y * delta;
@@ -1079,14 +1246,120 @@ export class ArcanumDynamicWorldSimulator {
     // G. Leaf & Branch Particle Bursts
     this.updateParticleSystemList(this.leafBursts, delta, 4.2, 2.2);
 
-    // H. Footstep Granular Dust Puffs
-    this.updateParticleSystemList(this.footstepDustPuffs, delta, 1.8, 3.0);
+    // H. Footstep Granular Dust Puffs (0.38G ballistic hangtime on Moon)
+    const dustGrav = this.mapData.theme === 'the_moon' ? 0.72 : 1.8;
+    this.updateParticleSystemList(this.footstepDustPuffs, delta, dustGrav, this.mapData.theme === 'the_moon' ? 1.6 : 3.0);
 
     // I. Camera Shake Timer Decay
     if (this.shakeTimer > 0) {
       this.shakeTimer = Math.max(0, this.shakeTimer - delta);
       if (this.shakeTimer <= 0) {
         this.shakeIntensity = 0;
+      }
+    }
+
+    // J. Training Center Self-Repairing Environment (heals terrain craters & snapped trees automatically)
+    if (this.selfRepairEnabled) {
+      let repairedAnyThisTick = false;
+
+      if (this.terrainNeedsRepair && this.worldTime - this.lastTerrainDamageTime >= 1.8) {
+        const geo = this.groundMesh.geometry as THREE.BufferGeometry;
+        const posAttr = geo.attributes.position as THREE.BufferAttribute;
+        const colorAttr = geo.attributes.color as THREE.BufferAttribute | undefined;
+        const alpha = Math.min(1, delta * 3.8);
+        let maxResidual = 0;
+
+        for (let i = 0; i < posAttr.count; i++) {
+          const curZ = posAttr.getZ(i);
+          const origZ = this.origGroundZ[i];
+          const dz = origZ - curZ;
+          if (Math.abs(dz) > 0.002) {
+            posAttr.setZ(i, curZ + dz * alpha);
+            maxResidual = Math.max(maxResidual, Math.abs(dz));
+          } else if (curZ !== origZ) {
+            posAttr.setZ(i, origZ);
+          }
+
+          if (colorAttr && this.origGroundRGB) {
+            const baseIdx = i * 3;
+            const cr = colorAttr.getX(i);
+            const cg = colorAttr.getY(i);
+            const cb = colorAttr.getZ(i);
+            const tr = this.origGroundRGB[baseIdx];
+            const tg = this.origGroundRGB[baseIdx + 1];
+            const tb = this.origGroundRGB[baseIdx + 2];
+            const dc = Math.max(Math.abs(tr - cr), Math.abs(tg - cg), Math.abs(tb - cb));
+            if (dc > 0.003) {
+              colorAttr.setXYZ(
+                i,
+                cr + (tr - cr) * alpha,
+                cg + (tg - cg) * alpha,
+                cb + (tb - cb) * alpha
+              );
+              maxResidual = Math.max(maxResidual, dc);
+            } else {
+              colorAttr.setXYZ(i, tr, tg, tb);
+            }
+          }
+        }
+
+        posAttr.needsUpdate = true;
+        if (colorAttr) colorAttr.needsUpdate = true;
+        geo.computeVertexNormals();
+        repairedAnyThisTick = true;
+
+        if (maxResidual < 0.005) {
+          for (let i = 0; i < posAttr.count; i++) {
+            posAttr.setZ(i, this.origGroundZ[i]);
+            if (colorAttr && this.origGroundRGB) {
+              colorAttr.setXYZ(
+                i,
+                this.origGroundRGB[i * 3],
+                this.origGroundRGB[i * 3 + 1],
+                this.origGroundRGB[i * 3 + 2]
+              );
+            }
+          }
+          posAttr.needsUpdate = true;
+          if (colorAttr) colorAttr.needsUpdate = true;
+          geo.computeVertexNormals();
+          this.terrainNeedsRepair = false;
+        }
+      }
+
+      for (const flora of this.floraObjects) {
+        if (flora.isSnapped) {
+          const snappedAt = this.snappedTimestamps.get(flora.id) ?? this.worldTime;
+          if (this.worldTime - snappedAt >= 2.1) {
+            this.scene.remove(flora.upperPivot);
+            flora.rootGroup.add(flora.upperPivot);
+            flora.upperPivot.position.set(0, 0.9, 0);
+            flora.upperPivot.rotation.set(0, 0, 0);
+            flora.upperPivot.scale.setScalar(0.25);
+            flora.isSnapped = false;
+            flora.settled = false;
+            flora.bendX = 0;
+            flora.bendZ = 0;
+            flora.velBendX = 0;
+            flora.velBendZ = 0;
+            this.snappedTimestamps.delete(flora.id);
+            this.recoveringFloraScales.set(flora.id, 0.25);
+            repairedAnyThisTick = true;
+          }
+        } else if (this.recoveringFloraScales.has(flora.id)) {
+          const curScale = this.recoveringFloraScales.get(flora.id) ?? 1;
+          const nextScale = Math.min(1, curScale + delta * 2.2);
+          flora.upperPivot.scale.setScalar(nextScale);
+          if (nextScale >= 0.999) {
+            flora.upperPivot.scale.setScalar(1);
+            this.recoveringFloraScales.delete(flora.id);
+          }
+        }
+      }
+
+      if (repairedAnyThisTick && this.worldTime - this.lastRepairNotifyTime >= 1.5) {
+        this.lastRepairNotifyTime = this.worldTime;
+        this.onWorldRepairedCallback?.();
       }
     }
   }
@@ -1144,6 +1417,19 @@ export class ArcanumDynamicWorldSimulator {
       this.skyDome.geometry.dispose();
       (this.skyDome.material as THREE.Material).dispose();
       this.skyDome = null;
+    }
+
+    if (this.earthMesh) {
+      this.scene.remove(this.earthMesh);
+      this.earthMesh.traverse(child => {
+        if ((child as THREE.Mesh).isMesh) {
+          const m = child as THREE.Mesh;
+          m.geometry.dispose();
+          const mat = m.material as THREE.Material;
+          if (mat) mat.dispose();
+        }
+      });
+      this.earthMesh = null;
     }
 
     const disposedGeos = new Set<THREE.BufferGeometry>();
@@ -1215,5 +1501,167 @@ export class ArcanumDynamicWorldSimulator {
     this.debrisGeo.dispose();
     this.debrisConcreteMat.dispose();
     this.debrisEarthMat.dispose();
+  }
+
+  /**
+   * Triggers a massive earth-splitting stomp crater with skyward concrete slab eruption,
+   * radial shockwave rings, cloud parting, and intense camera shake for cinematic ultimates.
+   */
+  public triggerCinematicCraterStomp(
+    center: THREE.Vector3,
+    radius: number = 14,
+    depth: number = 1.65,
+    accentHex: string = '#fde047'
+  ): void {
+    const impactPoint = _tmpVecB.copy(center);
+    impactPoint.y = this.getGroundHeightAt(impactPoint.x, impactPoint.z);
+
+    // 1. Deform wide deep crater & scorch inner bowl
+    const geo = this.groundMesh.geometry as THREE.BufferGeometry;
+    const posAttr = geo.attributes.position as THREE.BufferAttribute;
+    const colorAttr = geo.attributes.color as THREE.BufferAttribute | undefined;
+    let modified = false;
+    for (let i = 0; i < posAttr.count; i++) {
+      const vx = posAttr.getX(i);
+      const vz = -posAttr.getY(i);
+      const dx = vx - impactPoint.x;
+      const dz = vz - impactPoint.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq <= radius * radius) {
+        modified = true;
+        const dist = Math.sqrt(distSq);
+        const normDist = dist / radius;
+        let disp = 0;
+        if (normDist < 0.7) {
+          disp = -depth * Math.cos((normDist / 0.7) * Math.PI * 0.5);
+        } else {
+          disp = depth * 0.36 * Math.sin(((normDist - 0.7) / 0.3) * Math.PI);
+        }
+        const curZ = posAttr.getZ(i);
+        posAttr.setZ(i, THREE.MathUtils.clamp(curZ + disp, -2.0, 1.35));
+        if (colorAttr) {
+          const scorch = Math.min(1, (1 - normDist) * 0.92);
+          _tmpColorA.setRGB(colorAttr.getX(i), colorAttr.getY(i), colorAttr.getZ(i));
+          _tmpColorB.set(normDist < 0.35 ? '#0f1014' : '#3a3532');
+          _tmpColorA.lerp(_tmpColorB, scorch * 0.85);
+          colorAttr.setXYZ(i, _tmpColorA.r, _tmpColorA.g, _tmpColorA.b);
+        }
+      }
+    }
+    if (modified) {
+      posAttr.needsUpdate = true;
+      if (colorAttr) colorAttr.needsUpdate = true;
+      geo.computeVertexNormals();
+      this.terrainNeedsRepair = true;
+      // Hold damaged state briefly so regeneration wave visibly heals it on cue
+      this.lastTerrainDamageTime = this.worldTime + 12;
+    }
+
+    // 2. Massive erupting slab debris + shockwave ring + cloud parting + sky ripple
+    this.spawnShockwaveRing(impactPoint, new THREE.Vector3(0, 1, 0), 5.6);
+    this.spawnCrackedDebris(impactPoint, new THREE.Vector3(0, 1, 0), 6.2, 58);
+    if (this.skyUniforms) {
+      this.skyUniforms.uShockwaveTime.value = 0;
+      this.skyUniforms.uShockwaveStrength.value = 1.6;
+      this.skyUniforms.uShockwaveOrigin.value.copy(impactPoint);
+    }
+    this.partVolumetricClouds(impactPoint, 6.0);
+    this.pushAtmosphericEmbers(impactPoint, 6.0);
+    this.interactFoliageInCone(impactPoint, new THREE.Vector3(0, 1, 0), 160, 6.0);
+    this.triggerCameraShake(2.6, 0.72);
+
+    // 3. Glowing radial floor crack decal ring (short-lived)
+    const crackRing = new THREE.Mesh(
+      new THREE.RingGeometry(radius * 0.14, radius * 0.86, 24),
+      new THREE.MeshBasicMaterial({
+        color: accentHex,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    crackRing.rotation.x = -Math.PI / 2;
+    crackRing.position.set(impactPoint.x, impactPoint.y + 0.12, impactPoint.z);
+    this.scene.add(crackRing);
+    window.setTimeout(() => {
+      this.scene.remove(crackRing);
+      crackRing.geometry.dispose();
+      (crackRing.material as THREE.Material).dispose();
+    }, 2800);
+  }
+
+  /**
+   * Triggers a sweeping emerald/gold world regeneration wave that immediately pulls the
+   * crater terrain, scorch marks, and uprooted flora smoothly back to pristine state.
+   */
+  public triggerCinematicWorldRegen(
+    center: THREE.Vector3,
+    regenHex: string = '#34d399'
+  ): void {
+    // Allow terrain & flora self-repair to run right now!
+    this.terrainNeedsRepair = true;
+    this.lastTerrainDamageTime = this.worldTime - 10;
+    for (const [id] of this.snappedTimestamps) {
+      this.snappedTimestamps.set(id, this.worldTime - 10);
+    }
+
+    // Visual expanding luminous world regeneration dome/ring
+    const groundY = this.getGroundHeightAt(center.x, center.z);
+    const ringGeo = new THREE.RingGeometry(0.8, 1.0, 48);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: regenHex,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.88,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(center.x, groundY + 0.25, center.z);
+
+    const wallGeo = new THREE.CylinderGeometry(1.0, 1.0, 2.8, 40, 1, true);
+    const wallMat = new THREE.MeshBasicMaterial({
+      color: '#fef08a',
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.34,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const wall = new THREE.Mesh(wallGeo, wallMat);
+    wall.position.set(center.x, groundY + 1.4, center.z);
+
+    this.scene.add(ring);
+    this.scene.add(wall);
+
+    let elapsed = 0;
+    const duration = 2.2;
+    let last = performance.now();
+    const step = () => {
+      const now = performance.now();
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      elapsed += dt;
+      const p = Math.min(1, elapsed / duration);
+      const r = 1.5 + Math.pow(p, 0.85) * 42;
+      ring.scale.set(r, r, 1);
+      wall.scale.set(r, 1 + (1 - p) * 1.4, r);
+      ringMat.opacity = (1 - p) * 0.88;
+      wallMat.opacity = (1 - p) * 0.32;
+      if (p < 1) {
+        requestAnimationFrame(step);
+      } else {
+        this.scene.remove(ring);
+        this.scene.remove(wall);
+        ringGeo.dispose();
+        ringMat.dispose();
+        wallGeo.dispose();
+        wallMat.dispose();
+      }
+    };
+    requestAnimationFrame(step);
   }
 }

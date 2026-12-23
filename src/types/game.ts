@@ -132,6 +132,7 @@ export interface OperatorSkin {
   camoPattern: 
     | 'tactical_navy' | 'desert_camo' | 'urban_shadow' | 'cyber_neon' | 'gold_damascus' 
     | 'saitama_classic' | 'saitama_serious' | 'saitama_oppai' | 'saitama_tracksuit'
+    | 'saitama_terra1' | 'saitama_terra2' | 'saitama_terra3' | 'saitama_terra4' | 'saitama_terra5'
     | 'goku_base' | 'goku_ssj1' | 'goku_ssj2' | 'goku_ssj3' | 'goku_ssg' | 'goku_ssb' | 'goku_ui_sign' | 'goku_mui'
     | 'superman_kryptonian' | 'superman_solar_black' | 'superman_kingdom'
     | 'maxwell_archmage' | 'maxwell_astral' | 'maxwell_blood_moon'
@@ -170,6 +171,7 @@ export interface OperatorSkin {
   capeColor?: string;
   gloveColor?: string;
   isLocked?: boolean;
+  priceCredits?: number;
   priceCP?: number;
   formNumber?: number;
   auraColor?: string;
@@ -209,6 +211,8 @@ export interface OperatorData {
   skins: OperatorSkin[];
   selectedSkinId: string;
   unlocked: boolean;
+  priceCredits?: number;
+  priceCP?: number;
 }
 
 export interface ArenaMap {
@@ -217,7 +221,7 @@ export interface ArenaMap {
   codename: string;
   location: string;
   description: string;
-  theme: 'cyber_neon' | 'dust_district' | 'midnight_warehouse' | 'city_z' | 'tournament_arena' | 'planet_namek';
+  theme: 'cyber_neon' | 'dust_district' | 'midnight_warehouse' | 'city_z' | 'tournament_arena' | 'planet_namek' | 'the_moon';
   skyColor: string;
   groundColor: string;
   fogColor: string;
@@ -286,7 +290,9 @@ export interface CombatantScore {
 }
 
 export type ActiveScreenLayer = 
+  | 'auth'
   | 'lobby' 
+  | 'profile'
   | 'game' 
   | 'operators' 
   | 'loadout' 
@@ -296,7 +302,8 @@ export type ActiveScreenLayer =
   | 'battlepass' 
   | 'room_lobby'
   | 'deployment_prep'
-  | 'ranked';
+  | 'ranked'
+  | 'daily_missions';
 
 export interface RankedPlayerEntry {
   id: string;
@@ -343,6 +350,33 @@ export interface MatchLaunchConfig {
   opponentNames: string[];
   totalCombatants: number;
   enemyType?: 'witches' | 'operators';
+  isTraining?: boolean;
+  startingXp?: number;
+  roomCode?: string;
+}
+
+export interface DualUltimateClashHudState {
+  active: boolean;
+  clashId?: string;
+  playerName: string;
+  rivalName: string;
+  goldPct: number;
+  playerTaps: number;
+  rivalTaps: number;
+  rivalFaster: boolean;
+  phase: 'punches' | 'kicks' | 'beams' | 'resolve';
+  remainingSec: number;
+  outcome: 'fighting' | 'player_win' | 'rival_win';
+}
+
+export interface DuelOpponentStatus {
+  name: string;
+  health: number;
+  maxHealth: number;
+  ultCharge: number;
+  ultWindowActive: boolean;
+  isAlive: boolean;
+  isHitEvent?: boolean;
 }
 
 export interface HudElementTransform {
@@ -376,10 +410,27 @@ export interface GameSettings {
   crosshairDynamic: boolean;
   damageNumbers: boolean;
   hitmarkerSound: boolean;
-  cameraZoom?: number; // 0.55 to 2.20 distance multiplier
+  cameraZoom?: number; // 0.55 to 3.20 distance multiplier
   cameraFov?: number; // 40 to 95 degrees
-  cameraHeight?: number; // -0.45 to +0.85 meters vertical viewpoint offset
-  cameraShoulder?: number; // -0.85 to +0.85 meters horizontal shoulder offset
+  cameraHeight?: number; // -0.60 to +10.0 meters vertical viewpoint offset (supports From Up / Sky View)
+  cameraShoulder?: number; // -0.95 to +0.95 meters horizontal shoulder offset
+  cameraPitchOffset?: number; // -65 to +25 degrees vertical tilt bias
+  customCameraPreset?: {
+    cameraZoom: number;
+    cameraFov: number;
+    cameraHeight: number;
+    cameraShoulder: number;
+    cameraPitchOffset: number;
+  };
+  attackTrackingChance?: number; // 0 to 100 (% chance direct attacks track enemies, default 78)
+  dodgeEvadeDistance?: number; // meters enemy/player must slide or move to evade (default 2.0)
+  cinemaPunchVfx?: boolean; // Visible 3D fist/strike with hit-waves and optional smoky mist trail
+  cinemaPunchStyle?: 'realistic_3d' | 'cinema_mist' | 'both'; // Realistic 3D (no smoke), classic mist, or both
+  cinemaPunchScale?: number; // 0.75 to 2.00 size scale for flying cinema punches
+  fireButtonAim?: boolean; // Drag while holding shoot/attack button to aim viewpoint
+  focusHideOnAim?: boolean; // Hide skill bar & unused buttons while aiming/firing
+  ultimateVoices?: boolean; // Character voice lines when activating ultimate powers
+  musicTrack?: 'auto' | 'heroic_clash' | 'cyber_rush' | 'cosmic_overture'; // Custom in-game soundtrack style
   hudLayout?: CustomHudLayout;
 }
 
@@ -469,3 +520,86 @@ export interface TacticalPerk {
   description: string;
 }
 
+export interface DailyMissionItem {
+  id: string;
+  title: string;
+  description: string;
+  metric: 'kills' | 'matches' | 'wins' | 'abilities' | 'damage' | 'checkin';
+  target: number;
+  rewardCredits: number;
+  rewardCP: number;
+  category: 'combat' | 'victory' | 'mastery' | 'daily';
+}
+
+export interface WatchAdTier {
+  adNumber: number;
+  label: string;
+  rewardCredits: number;
+  rewardCP: number;
+}
+
+export type AdRewardTarget =
+  | { kind: 'currency' }
+  | { kind: 'hero'; operatorId: string }
+  | { kind: 'trial'; skinId: string }
+  | { kind: 'fun' };
+
+export interface PlayerDbProfile {
+  uid: string;
+  displayName: string;
+  credits: number;
+  cashPoints: number;
+  xp: number;
+  unlockedOperatorIds: string[];
+  unlockedSkinIds: string[];
+  selectedOperatorId: string;
+  selectedMapId: string;
+  dailyDate: string;
+  dailyKills: number;
+  dailyMatches: number;
+  dailyWins: number;
+  dailyAbilities: number;
+  dailyDamage: number;
+  dailyAdsWatched: number;
+  totalAdsWatched: number;
+  adSkinTrials: Record<string, number>;
+  heroAdProgress: Record<string, number>;
+  hasCompletedTraining: boolean;
+  claimedMissionIds: string[];
+  totalKills: number;
+  totalDeaths: number;
+  totalWins: number;
+  totalMatches: number;
+}
+
+export interface KillScorePopupData {
+  id: string;
+  killerName: string;
+  killerIsPlayer: boolean;
+  victimName: string;
+  victimIsPlayer: boolean;
+  timeRemainingSeconds: number;
+  killGoal: number;
+  scores: CombatantScore[];
+  timestamp: number;
+}
+
+export type PlayerEventType =
+  | 'match'
+  | 'mission'
+  | 'purchase'
+  | 'ad_reward'
+  | 'training'
+  | 'room_rename'
+  | 'room_created';
+
+export interface PlayerEventRecord {
+  id: string;
+  type: PlayerEventType;
+  title: string;
+  detail: string;
+  timestamp: number;
+  creditsDelta?: number;
+  cpDelta?: number;
+  xpDelta?: number;
+}

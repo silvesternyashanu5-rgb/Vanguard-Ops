@@ -1,0 +1,362 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened global primitives
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Strict UserProfile validation helper (enforced on create & update)
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'credits',
+          'cashPoints',
+          'xp',
+          'unlockedOperatorIds',
+          'unlockedSkinIds',
+          'selectedOperatorId',
+          'selectedMapId',
+          'dailyDate',
+          'dailyKills',
+          'dailyMatches',
+          'dailyWins',
+          'dailyAbilities',
+          'dailyDamage',
+          'dailyAdsWatched',
+          'totalAdsWatched',
+          'adSkinTrials',
+          'heroAdProgress',
+          'hasCompletedTraining',
+          'claimedMissionIds',
+          'totalKills',
+          'totalDeaths',
+          'totalWins',
+          'totalMatches',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'credits',
+          'cashPoints',
+          'xp',
+          'unlockedOperatorIds',
+          'unlockedSkinIds',
+          'selectedOperatorId',
+          'selectedMapId',
+          'dailyDate',
+          'dailyKills',
+          'dailyMatches',
+          'dailyWins',
+          'dailyAbilities',
+          'dailyDamage',
+          'dailyAdsWatched',
+          'totalAdsWatched',
+          'adSkinTrials',
+          'heroAdProgress',
+          'hasCompletedTraining',
+          'claimedMissionIds',
+          'totalKills',
+          'totalDeaths',
+          'totalWins',
+          'totalMatches',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 64
+        && data.credits is int
+        && data.credits >= 0
+        && data.credits <= 100000000
+        && data.cashPoints is int
+        && data.cashPoints >= 0
+        && data.cashPoints <= 100000000
+        && data.xp is int
+        && data.xp >= 0
+        && data.xp <= 100000000
+        && data.unlockedOperatorIds is list
+        && data.unlockedOperatorIds.size() >= 1
+        && data.unlockedOperatorIds.size() <= 60
+        && data.unlockedOperatorIds[0] is string
+        && data.unlockedSkinIds is list
+        && data.unlockedSkinIds.size() <= 200
+        && (data.unlockedSkinIds.size() == 0 || data.unlockedSkinIds[0] is string)
+        && data.selectedOperatorId is string
+        && data.selectedOperatorId.size() >= 1
+        && data.selectedOperatorId.size() <= 64
+        && data.selectedOperatorId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.selectedOperatorId in data.unlockedOperatorIds
+        && data.selectedMapId is string
+        && data.selectedMapId.size() >= 1
+        && data.selectedMapId.size() <= 64
+        && data.selectedMapId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.dailyDate is string
+        && data.dailyDate.size() == 10
+        && data.dailyDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.dailyKills is int && data.dailyKills >= 0 && data.dailyKills <= 1000000
+        && data.dailyMatches is int && data.dailyMatches >= 0 && data.dailyMatches <= 100000
+        && data.dailyWins is int && data.dailyWins >= 0 && data.dailyWins <= 100000
+        && data.dailyAbilities is int && data.dailyAbilities >= 0 && data.dailyAbilities <= 1000000
+        && data.dailyDamage is int && data.dailyDamage >= 0 && data.dailyDamage <= 100000000
+        && data.dailyAdsWatched is int && data.dailyAdsWatched >= 0 && data.dailyAdsWatched <= 500
+        && data.totalAdsWatched is int && data.totalAdsWatched >= 0 && data.totalAdsWatched <= 100000
+        && data.adSkinTrials is map && data.adSkinTrials.size() <= 30
+        && data.heroAdProgress is map && data.heroAdProgress.size() <= 10
+        && data.hasCompletedTraining is bool
+        && data.claimedMissionIds is list
+        && data.claimedMissionIds.size() <= 20
+        && (data.claimedMissionIds.size() == 0 || data.claimedMissionIds[0] is string)
+        && data.totalKills is int && data.totalKills >= 0 && data.totalKills <= 10000000
+        && data.totalDeaths is int && data.totalDeaths >= 0 && data.totalDeaths <= 10000000
+        && data.totalWins is int && data.totalWins >= 0 && data.totalWins <= 10000000
+        && data.totalMatches is int && data.totalMatches >= 0 && data.totalMatches <= 10000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isLegacyProfileInitAction() {
+      return (!('xp' in existing())
+          || !('dailyAdsWatched' in existing())
+          || !('totalAdsWatched' in existing())
+          || !('adSkinTrials' in existing())
+          || !('heroAdProgress' in existing())
+          || !('hasCompletedTraining' in existing()))
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'xp',
+          'dailyAdsWatched',
+          'totalAdsWatched',
+          'adSkinTrials',
+          'heroAdProgress',
+          'hasCompletedTraining',
+          'updatedAt'
+        ])
+        && ('xp' in existing() || incoming().xp == 0)
+        && (!('xp' in existing()) || incoming().xp == existing().xp)
+        && ('dailyAdsWatched' in existing() || incoming().dailyAdsWatched == 0)
+        && (!('dailyAdsWatched' in existing()) || incoming().dailyAdsWatched == existing().dailyAdsWatched)
+        && ('totalAdsWatched' in existing() || incoming().totalAdsWatched == 0)
+        && (!('totalAdsWatched' in existing()) || incoming().totalAdsWatched == existing().totalAdsWatched)
+        && ('adSkinTrials' in existing() || incoming().adSkinTrials.size() == 0)
+        && ('heroAdProgress' in existing() || incoming().heroAdProgress.size() == 0)
+        && ('hasCompletedTraining' in existing() || incoming().hasCompletedTraining == false)
+        && (!('hasCompletedTraining' in existing()) || incoming().hasCompletedTraining == existing().hasCompletedTraining);
+    }
+
+    function isEquipOrProfileAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+        'displayName',
+        'selectedOperatorId',
+        'selectedMapId',
+        'updatedAt'
+      ]);
+    }
+
+    function isTrainingCompleteAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+        'hasCompletedTraining',
+        'updatedAt'
+      ])
+      && incoming().hasCompletedTraining == true;
+    }
+
+    function isMissionOrMatchAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+          'dailyDate',
+          'dailyKills',
+          'dailyMatches',
+          'dailyWins',
+          'dailyAbilities',
+          'dailyDamage',
+          'adSkinTrials',
+          'claimedMissionIds',
+          'totalKills',
+          'totalDeaths',
+          'totalWins',
+          'totalMatches',
+          'credits',
+          'cashPoints',
+          'xp',
+          'updatedAt'
+        ])
+        && incoming().credits >= existing().credits
+        && incoming().credits <= existing().credits + 5000
+        && incoming().cashPoints >= existing().cashPoints
+        && incoming().cashPoints <= existing().cashPoints + 500
+        && incoming().xp >= existing().xp
+        && incoming().xp <= existing().xp + 15000
+        && incoming().totalKills >= existing().totalKills
+        && incoming().totalDeaths >= existing().totalDeaths
+        && incoming().totalWins >= existing().totalWins
+        && incoming().totalMatches >= existing().totalMatches;
+    }
+
+    function isShopPurchaseAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+          'credits',
+          'cashPoints',
+          'unlockedOperatorIds',
+          'unlockedSkinIds',
+          'selectedOperatorId',
+          'updatedAt'
+        ])
+        && incoming().credits <= existing().credits
+        && incoming().cashPoints <= existing().cashPoints
+        && incoming().unlockedOperatorIds.size() >= existing().unlockedOperatorIds.size()
+        && incoming().unlockedSkinIds.size() >= existing().unlockedSkinIds.size();
+    }
+
+    function isWatchAdAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+          'dailyDate',
+          'dailyAdsWatched',
+          'totalAdsWatched',
+          'adSkinTrials',
+          'heroAdProgress',
+          'credits',
+          'cashPoints',
+          'unlockedOperatorIds',
+          'updatedAt'
+        ])
+        && incoming().credits >= existing().credits
+        && incoming().credits <= existing().credits + 5000
+        && incoming().cashPoints >= existing().cashPoints
+        && incoming().cashPoints <= existing().cashPoints + 2500
+        && incoming().unlockedOperatorIds.size() >= existing().unlockedOperatorIds.size()
+        && (!('totalAdsWatched' in existing()) || incoming().totalAdsWatched >= existing().totalAdsWatched)
+        && (!('totalAdsWatched' in existing()) || incoming().totalAdsWatched <= existing().totalAdsWatched + 10);
+    }
+
+    // Owner-isolated immutable event history log validator
+    function isValidPlayerEvent(data, userId, eventId) {
+      return data.keys().hasAll([
+          'id',
+          'uid',
+          'type',
+          'title',
+          'detail',
+          'timestamp',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'uid',
+          'type',
+          'title',
+          'detail',
+          'timestamp',
+          'creditsDelta',
+          'cpDelta',
+          'xpDelta',
+          'createdAt'
+        ])
+        && data.id is string
+        && data.id.size() >= 1
+        && data.id.size() <= 64
+        && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.id == eventId
+        && data.uid is string
+        && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.type is string
+        && data.type in ['match', 'mission', 'purchase', 'ad_reward', 'training', 'room_rename', 'room_created']
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 80
+        && data.detail is string
+        && data.detail.size() >= 1
+        && data.detail.size() <= 240
+        && data.timestamp is int
+        && data.timestamp >= 0
+        && (!('creditsDelta' in data) || (data.creditsDelta is int && data.creditsDelta >= -1000000 && data.creditsDelta <= 100000))
+        && (!('cpDelta' in data) || (data.cpDelta is int && data.cpDelta >= -1000000 && data.cpDelta <= 100000))
+        && (!('xpDelta' in data) || (data.xpDelta is int && data.xpDelta >= 0 && data.xpDelta <= 50000))
+        && data.createdAt is timestamp;
+    }
+
+    // /users/{userId} — Owner-isolated player database, zero starting currency & Level 0 XP enforced
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().credits == 0
+        && incoming().cashPoints == 0
+        && incoming().xp == 0
+        && incoming().dailyAdsWatched == 0
+        && incoming().totalAdsWatched == 0
+        && incoming().adSkinTrials.size() == 0
+        && incoming().heroAdProgress.size() == 0
+        && incoming().hasCompletedTraining == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isLegacyProfileInitAction()
+          || isEquipOrProfileAction()
+          || isTrainingCompleteAction()
+          || isMissionOrMatchAction()
+          || isShopPurchaseAction()
+          || isWatchAdAction()
+        );
+
+      allow delete: if false;
+
+      match /events/{eventId} {
+        allow get: if isValidId(userId) && isValidId(eventId) && isOwner(userId);
+        allow list: if isSignedIn() && isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(eventId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidPlayerEvent(incoming(), userId, eventId)
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+  }
+}

@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { OperatorSkin } from '../types/game';
+import { applyHeroHairAndFinishUpgrade } from './heroHairSystem';
 
 const mapCache = new Map<string, THREE.CanvasTexture>();
 const geoCache = new Map<string, THREE.BufferGeometry>();
@@ -1717,6 +1719,7 @@ export interface UniversalUpgradeOptions {
   asymmetricCape?: boolean;
   skipGeometrySculpt?: boolean;
   skipNeckEars?: boolean;
+  skin?: OperatorSkin;
 }
 
 /**
@@ -1869,5 +1872,125 @@ export function applyUniversalRealismUpgrade(
       group.add(ear);
     });
   }
+
+  // Upgrade hair to curved, layered anime/movie-accurate 3D sculpted strands with glossy sheen
+  if (options.skin) {
+    applyHeroHairAndFinishUpgrade(group, options.skin);
+  }
+
+  autoRigLimbsIfMissing(group);
 }
 
+/**
+ * Automatically groups un-pivoted legs, boots, arms, gloves, and held weapons into
+ * hip/shoulder-pivoted THREE.Groups (`leftLegGroup`, `rightLegGroup`, `leftArmGroup`,
+ * `rightArmGroup`) so ALL 37 playable heroes animate real punches, kicks, and strides.
+ */
+function autoRigLimbsIfMissing(group: THREE.Group): void {
+  const ud = group.userData;
+  const heldWeapons: THREE.Object3D[] = [];
+  group.traverse(obj => {
+    if (obj !== group && typeof obj.name === 'string' && obj.name.startsWith('Weapon_')) {
+      heldWeapons.push(obj);
+    }
+  });
+  if (heldWeapons.length > 0) {
+    ud.heldWeapons = heldWeapons;
+  }
+
+  if (ud.leftLegGroup || ud.rightLegGroup || ud.leftArmGroup || ud.rightArmGroup) {
+    return;
+  }
+
+  const capeMesh = ud.capeMesh as THREE.Object3D | undefined;
+  const orbitGroup = ud.elementalOrbitGroup as THREE.Object3D | undefined;
+  const terraOrbit = ud.terraOrbitGroup as THREE.Object3D | undefined;
+  const staffGroup = ud.staffGroup as THREE.Object3D | undefined;
+  const magicPivot = ud.magicOrbitPivot as THREE.Object3D | undefined;
+  const halo = ud.arcaneHalo as THREE.Object3D | undefined;
+
+  const legLeftItems: THREE.Object3D[] = [];
+  const legRightItems: THREE.Object3D[] = [];
+  const armLeftItems: THREE.Object3D[] = [];
+  const armRightItems: THREE.Object3D[] = [];
+
+  const tmpBox = new THREE.Box3();
+  const tmpCenter = new THREE.Vector3();
+  const tmpSize = new THREE.Vector3();
+
+  for (const child of [...group.children]) {
+    if (
+      child === capeMesh ||
+      child === orbitGroup ||
+      child === terraOrbit ||
+      child === staffGroup ||
+      child === magicPivot ||
+      child === halo ||
+      child.name.includes('Hair') ||
+      child.name.includes('Shadow')
+    ) {
+      continue;
+    }
+    // Skip transparent ground shadow planes
+    if (
+      child instanceof THREE.Mesh &&
+      child.rotation.x < -1.3 &&
+      child.position.y < 0.05 &&
+      child.geometry instanceof THREE.PlaneGeometry
+    ) {
+      continue;
+    }
+
+    tmpBox.setFromObject(child);
+    if (tmpBox.isEmpty()) continue;
+    tmpBox.getCenter(tmpCenter);
+    tmpBox.getSize(tmpSize);
+
+    // Weapons attached at side/hands move with the right (+X or front) arm
+    if (child.name.startsWith('Weapon_')) {
+      if (tmpCenter.x < -0.04) armRightItems.push(child);
+      else armLeftItems.push(child);
+      continue;
+    }
+
+    // Legs, thighs, shins, knee pads, boots
+    if (tmpCenter.y < 0.86 && Math.abs(tmpCenter.x) > 0.035 && Math.abs(tmpCenter.x) < 0.25 && tmpSize.x < 0.24) {
+      if (tmpCenter.x > 0) legLeftItems.push(child);
+      else legRightItems.push(child);
+      continue;
+    }
+
+    // Arms, forearms, fists, gauntlets, shoulder pads
+    if (tmpCenter.y >= 0.84 && tmpCenter.y <= 1.56 && Math.abs(tmpCenter.x) > 0.16 && tmpSize.x < 0.34) {
+      if (tmpCenter.x > 0) armLeftItems.push(child);
+      else armRightItems.push(child);
+    }
+  }
+
+  const wrapIntoPivot = (
+    items: THREE.Object3D[],
+    px: number,
+    py: number,
+    pz: number
+  ): THREE.Group | null => {
+    if (items.length === 0) return null;
+    const pivot = new THREE.Group();
+    pivot.position.set(px, py, pz);
+    for (const item of items) {
+      pivot.add(item);
+      item.position.set(item.position.x - px, item.position.y - py, item.position.z - pz);
+    }
+    group.add(pivot);
+    return pivot;
+  };
+
+  const lLeg = wrapIntoPivot(legLeftItems, 0.105, 0.88, 0);
+  const rLeg = wrapIntoPivot(legRightItems, -0.105, 0.88, 0);
+  const lArm = wrapIntoPivot(armLeftItems, 0.26, 1.38, 0);
+  const rArm = wrapIntoPivot(armRightItems, -0.26, 1.38, 0);
+
+  if (lLeg) ud.leftLegGroup = lLeg;
+  if (rLeg) ud.rightLegGroup = rLeg;
+  if (lArm) ud.leftArmGroup = lArm;
+  if (rArm) ud.rightArmGroup = rArm;
+}

@@ -1,4 +1,4 @@
-import { ArenaMap, OperatorData, WeaponData, GameSettings, TacticalPerk } from '../types/game';
+import { ArenaMap, DailyMissionItem, OperatorData, WeaponData, GameSettings, TacticalPerk, WatchAdTier } from '../types/game';
 
 export const INITIAL_WEAPONS: WeaponData[] = [
   {
@@ -190,18 +190,18 @@ export const SAITAMA_POWERS: WeaponData[] = [
     name: 'Normal Casual Strike',
     type: 'fist',
     category: 'primary',
-    damage: 180,
-    fireRate: 3.5,
+    damage: 265,
+    fireRate: 4.5,
     magSize: 999,
     currentAmmo: 999,
     reserveAmmo: 999,
     reloadTime: 0.1,
-    accuracy: 96,
-    range: 45,
+    accuracy: 98,
+    range: 62,
     mobility: 100,
-    control: 95,
-    recoil: 0.015,
-    spread: 0.01,
+    control: 96,
+    recoil: 0.012,
+    spread: 0.008,
     bulletsPerShot: 1,
     isAutomatic: false,
     colorScheme: {
@@ -211,25 +211,25 @@ export const SAITAMA_POWERS: WeaponData[] = [
       glow: '#f97316',
     },
     attachments: [],
-    description: 'A casual, effortless punch creating a visible atmospheric pressure cone that vaporizes anything in its path.'
+    description: 'An effortless casual punch that scales violently across Terra 1–5 forms, vaporizing armor on contact.'
   },
   {
     id: 'saitama_consecutive',
     name: 'Consecutive Normal Punches',
     type: 'fist',
     category: 'primary',
-    damage: 65,
-    fireRate: 15.0,
+    damage: 115,
+    fireRate: 18.0,
     magSize: 999,
     currentAmmo: 999,
     reserveAmmo: 999,
-    reloadTime: 0.2,
-    accuracy: 88,
-    range: 40,
-    mobility: 98,
-    control: 85,
-    recoil: 0.02,
-    spread: 0.035,
+    reloadTime: 0.15,
+    accuracy: 92,
+    range: 54,
+    mobility: 100,
+    control: 90,
+    recoil: 0.015,
+    spread: 0.025,
     bulletsPerShot: 1,
     isAutomatic: true,
     colorScheme: {
@@ -239,25 +239,25 @@ export const SAITAMA_POWERS: WeaponData[] = [
       glow: '#fbbf24',
     },
     attachments: [],
-    description: 'An unstoppable wall of ultra-high-speed punches creating a continuous barrage of explosive sonic airbursts.'
+    description: 'An unstoppable wall of ultra-high-speed punches creating a continuous barrage of explosive shockwaves.'
   },
   {
     id: 'saitama_serious',
     name: 'Serious Punch Shockwave',
     type: 'fist',
     category: 'primary',
-    damage: 500,
-    fireRate: 0.8,
+    damage: 820,
+    fireRate: 1.2,
     magSize: 999,
     currentAmmo: 999,
     reserveAmmo: 999,
-    reloadTime: 0.6,
+    reloadTime: 0.45,
     accuracy: 100,
-    range: 90,
-    mobility: 92,
-    control: 90,
-    recoil: 0.06,
-    spread: 0.005,
+    range: 110,
+    mobility: 96,
+    control: 94,
+    recoil: 0.045,
+    spread: 0.004,
     bulletsPerShot: 1,
     isAutomatic: false,
     colorScheme: {
@@ -267,25 +267,25 @@ export const SAITAMA_POWERS: WeaponData[] = [
       glow: '#ef4444',
     },
     attachments: [],
-    description: 'A committed, planetary-grade punch whose sheer atmospheric displacement parts clouds across whole continents.'
+    description: 'A committed planetary-grade punch whose sheer kinetic wave parts moons and craters continents.'
   },
   {
     id: 'saitama_afterimage',
     name: 'Omnidirectional Strike',
     type: 'fist',
     category: 'secondary',
-    damage: 220,
-    fireRate: 2.5,
+    damage: 360,
+    fireRate: 3.4,
     magSize: 999,
     currentAmmo: 999,
     reserveAmmo: 999,
-    reloadTime: 0.2,
-    accuracy: 98,
-    range: 50,
+    reloadTime: 0.15,
+    accuracy: 99,
+    range: 68,
     mobility: 100,
-    control: 92,
-    recoil: 0.01,
-    spread: 0.01,
+    control: 95,
+    recoil: 0.008,
+    spread: 0.006,
     bulletsPerShot: 1,
     isAutomatic: false,
     colorScheme: {
@@ -295,7 +295,7 @@ export const SAITAMA_POWERS: WeaponData[] = [
       glow: '#38bdf8',
     },
     attachments: [],
-    description: 'Hyper-velocity afterimages attacking the target from every spatial vector simultaneously.'
+    description: 'Hyper-velocity Terra afterimages striking the target from every spatial vector simultaneously.'
   }
 ];
 
@@ -1537,38 +1537,38 @@ export const OPERATORS: OperatorData[] = [
     quote: '"I\'m just a guy who\'s a hero for fun."',
     archetype: 'Parody / Overpowered (OP) Protagonist',
     health: 100,
-    speed: 1.25,
-    armorRating: 1.45,
+    speed: 1.42,
+    armorRating: 1.85,
     signatureMoves: [
       {
-        name: 'Normal Punch',
-        type: 'Standard Strike',
-        description: 'A casual, effortless punch that vaporizes monsters, armor plates, and city blocks in a single strike.'
+        name: 'Terra 1–5 Nova Punches',
+        type: 'Transforming Punch Styles',
+        description: 'Each Terra form unlocks a unique punch style: Gravity Knuckle, Cosmic Vortex Palm, Serious Table-Flip, Star-Splitter Collision, & Nova Obliteration.'
       },
       {
-        name: 'Consecutive Normal Punches',
+        name: 'Serious Fart Propulsion',
+        type: 'Space Vacuum Flight',
+        description: 'Propels through lunar & planetary space at Mach speeds using comedic-yet-devastating Serious Fart thruster blasts (Terra 2–5).'
+      },
+      {
+        name: 'Consecutive & Meteor Barrage',
         type: 'High-Speed Barrage',
-        description: 'A relentless barrage of one-handed normal punches moving so fast it creates an inescapable wall of destruction.'
+        description: 'An inescapable barrage of sonic punches whose shockwaves shatter terrain and deflect enemy spells.'
       },
       {
-        name: 'Serious Punch',
-        type: 'Planetary Shockwave',
-        description: 'A rare committed strike whose sheer atmospheric compression parts clouds across whole continents.'
-      },
-      {
-        name: 'Omnidirectional Punch',
-        type: 'Hyper-Velocity Afterimages',
-        description: 'Moves faster than optical detection, creating a surrounding sphere of afterimages attacking from all vectors simultaneously.'
+        name: 'Serious Punch² & Big Bang',
+        type: 'Planetary Annihilation',
+        description: 'Unleashes reality-bending shockwaves parting clouds and cratering the moon.'
       }
     ],
     psychologicalProfile: {
-      trait: 'Existential Boredom & Pragmatism',
-      boredomLoop: 'Having completely broken his human biological limiter through 100 push-ups, 100 sit-ups, 100 squats, and a 10km run every single day, he suffers from loss of thrill in battle. Most concerned about missing grocery store discount sales.'
+      trait: 'Existential Boredom & Unbounded Terra Evolution',
+      boredomLoop: 'Having completely shattered his limiter—and pushing even further into Terra 1 through Terra 5 Nova Saitama—nothing in the universe survives his serious strikes. Still refuses to miss weekend grocery sales.'
     },
     activeSkill: {
-      name: 'Serious Punch Shockwave',
-      description: 'Releases a devastating kinetic shockwave, clearing all hostiles within tactical radius and granting maximum speed overdrive.',
-      cooldown: 25,
+      name: 'Terra Serious Punch',
+      description: 'Switches Terra 1–5 Nova punch styles mid-match, flies across space via Serious Fart Propulsion, and vaporizes squads in a single shockwave.',
+      cooldown: 16,
       duration: 6,
       icon: 'Flame'
     },
@@ -1576,12 +1576,14 @@ export const OPERATORS: OperatorData[] = [
       { 
         id: 'skin_saitama_classic', 
         name: 'Classic Hero Suit (Default)', 
-        rarity: 'Mythic', 
+        rarity: 'Epic', 
         primaryColor: '#facc15', 
         camoPattern: 'saitama_classic', 
         visorColor: '#eab308',
         capeColor: '#ffffff',
-        gloveColor: '#dc2626'
+        gloveColor: '#dc2626',
+        multiplier: 'BASE · 1.2x BUFFED',
+        transformationLore: 'Effortless Casual Punch & boosted durability. Cycle [T] to awaken Terra 1–5 Nova forms!'
       },
       { 
         id: 'skin_saitama_serious', 
@@ -1591,12 +1593,91 @@ export const OPERATORS: OperatorData[] = [
         camoPattern: 'saitama_serious', 
         visorColor: '#ef4444',
         capeColor: '#f8fafc',
-        gloveColor: '#b91c1c'
+        gloveColor: '#b91c1c',
+        auraColor: '#facc15',
+        eyeColor: '#ef4444',
+        multiplier: 'SERIOUS · 1.4x PUNCH',
+        transformationLore: 'Dramatic ink shading and golden Serious Aura ready to unleash Serious Punch.'
+      },
+      { 
+        id: 'skin_saitama_terra1', 
+        name: 'Terra 1 Saitama: Limiter Shattered', 
+        rarity: 'Epic', 
+        primaryColor: '#f59e0b', 
+        camoPattern: 'saitama_terra1', 
+        visorColor: '#fbbf24',
+        capeColor: '#f8fafc',
+        gloveColor: '#b91c1c',
+        auraColor: '#fbbf24',
+        eyeColor: '#f59e0b',
+        formNumber: 1,
+        multiplier: 'TERRA 1 · 1.6x GRAVITY KNUCKLE',
+        transformationLore: 'Punch Style: Gravity Knuckle Meteor Wave — fiery amber impact spheres & Tectonic Shatter.'
+      },
+      { 
+        id: 'skin_saitama_terra2', 
+        name: 'Terra 2 Saitama: Serious Propellant (Space Flight)', 
+        rarity: 'Legendary', 
+        primaryColor: '#eab308', 
+        camoPattern: 'saitama_terra2', 
+        visorColor: '#38bdf8',
+        capeColor: '#e2e8f0',
+        gloveColor: '#dc2626',
+        auraColor: '#38bdf8',
+        eyeColor: '#38bdf8',
+        formNumber: 2,
+        multiplier: 'TERRA 2 · 2.2x + FART FLIGHT',
+        transformationLore: 'Unlocks Space Flight via Serious Fart Propulsion ([X] / FART FLY) & Cosmic Vortex Palm punches.'
+      },
+      { 
+        id: 'skin_saitama_terra3', 
+        name: 'Terra 3 Saitama: Orbital Table-Flip', 
+        rarity: 'Mythic', 
+        primaryColor: '#a855f7', 
+        camoPattern: 'saitama_terra3', 
+        visorColor: '#c084fc',
+        capeColor: '#f3e8ff',
+        gloveColor: '#991b1b',
+        auraColor: '#a855f7',
+        eyeColor: '#e879f9',
+        formNumber: 3,
+        multiplier: 'TERRA 3 · 3.0x TABLE-FLIP',
+        transformationLore: 'Punch Style: Serious Table-Flip Crust Wave — launches targets skyward + Space Fart Flight.'
+      },
+      { 
+        id: 'skin_saitama_terra4', 
+        name: 'Terra 4 Saitama: Star-Splitter God', 
+        rarity: 'Mythic', 
+        primaryColor: '#e11d48', 
+        camoPattern: 'saitama_terra4', 
+        visorColor: '#f43f5e',
+        capeColor: '#18181b',
+        gloveColor: '#fbbf24',
+        auraColor: '#f43f5e',
+        eyeColor: '#fb7185',
+        formNumber: 4,
+        multiplier: 'TERRA 4 · 4.2x SERIOUS SQUARED',
+        transformationLore: 'Punch Style: Twin Star-Splitter Collision Fists tearing nebulae + Space Fart Flight.'
+      },
+      { 
+        id: 'skin_saitama_terra5', 
+        name: 'Terra 5 Nova Saitama', 
+        rarity: 'Mythic', 
+        primaryColor: '#fef08a', 
+        camoPattern: 'saitama_terra5', 
+        visorColor: '#ffffff',
+        capeColor: '#fffbeb',
+        gloveColor: '#f59e0b',
+        auraColor: '#fde047',
+        eyeColor: '#ffffff',
+        formNumber: 5,
+        multiplier: 'TERRA 5 NOVA · 6.0x SUPERNOVA',
+        transformationLore: 'Pinnacle Nova Saitama. Supernova Annihilation Punches, radiant corona rings & Mach-10 Space Flight.'
       },
       { 
         id: 'skin_saitama_oppai', 
         name: '"OPPAI" Casual Hoodie', 
-        rarity: 'Epic', 
+        rarity: 'Rare', 
         primaryColor: '#ef4444', 
         camoPattern: 'saitama_oppai', 
         visorColor: '#2563eb',
@@ -1876,20 +1957,20 @@ export const OPERATORS: OperatorData[] = [
   },
   {
     id: 'silvester_jais',
-    name: 'SILVESTER A.Jais',
-    callsign: 'OMEGA SOVEREIGN · 15 POWERS',
+    name: 'Jais Absolutely',
+    callsign: 'OMEGA SOVEREIGN · 15 FORMS',
     faction: 'Apex Pantheon (Supreme Tier)',
     category: 'legendary',
-    quote: '"Fifteen powers. Infinite mastery. Every realm kneels before the Sovereign."',
+    quote: '"Fifteen powers. Fifteen transformations. Every realm kneels before Jais Absolutely."',
     archetype: 'Supreme Omni-Power Sovereign',
     health: 150,
     speed: 1.48,
     armorRating: 1.75,
     signatureMoves: [
       {
-        name: '15-Power Omega Arsenal',
-        type: 'All-Element Mastery',
-        description: 'Commands 15 distinct powers: Omni-Flight, Chronos Time-Freeze, Black Hole Singularity, Meteor Rain, Divine Overdrive 4x, Mirror Cloak, Tachyon Step, Solar Supernova, Absolute Zero Blizzard, Hellfire Judgment, Thunder Chain, Soul Drain, Reality Slash, Sovereign Roar, and Omega Apocalypse.'
+        name: '15-Power Transformation Arsenal',
+        type: '15 Live Form Shifts',
+        description: 'Every single power transforms Jais Absolutely with a dramatic flowing aura: Omni-Flight, Chronos Time-Freeze, Black Hole Singularity, Meteor Rain, Divine Overdrive 4x, Mirror Cloak, Tachyon Step, Solar Supernova, Absolute Zero Blizzard, Hellfire Judgment, Thunder Chain, Soul Drain, Reality Slash, Sovereign Roar, and Omega Apocalypse.'
       },
       {
         name: 'Chronos Time-Freeze & Black Hole Singularity',
@@ -1899,70 +1980,43 @@ export const OPERATORS: OperatorData[] = [
       {
         name: 'Omega Apocalypse (Ultimate)',
         type: 'Supreme Cosmic Detonation',
-        description: 'Levitates above the battlefield and rains celestial beams + 6 Omega pillars across 32m, erasing everything in sight.'
+        description: 'Unleashes the full cinematic ultimate: levitates above the battlefield, rains celestial beams + 6 Omega pillars across 32m, erasing enemies in a dramatic sky wipe.'
       }
     ],
     psychologicalProfile: {
       trait: 'Absolute Composure & Supreme Versatility',
-      boredomLoop: 'Unmatched Apex Sovereign possessing 15 mastered powers across time, gravity, lightning, ice, fire, and antimatter—built to outclass every hero and sorcerer alike.'
+      boredomLoop: 'Unmatched Apex Sovereign possessing 15 mastered power transformations across time, gravity, lightning, ice, fire, and antimatter.'
     },
     activeSkill: {
-      name: '15-Power Omega Sovereign Deck',
-      description: 'Switches seamlessly between 15 devastating cosmic, temporal, elemental, and physical powers.',
+      name: '15-Power Transformation Deck',
+      description: 'Each power triggers a full transformation shift with glowing armor, cape, halo, and 5-second flowing energy aura.',
       cooldown: 12,
       duration: 6.0,
       icon: 'Sparkles'
     },
     skins: [
-      {
-        id: 'skin_silvester_prime',
-        name: 'Sovereign Prime (Obsidian & Gold)',
-        rarity: 'Mythic',
-        primaryColor: '#09090b',
-        camoPattern: 'silvester_prime',
-        isLocked: false,
-        visorColor: '#38bdf8',
-        capeColor: '#312e81',
-        gloveColor: '#eab308',
-        auraColor: '#38bdf8',
-        multiplier: '15 Powers · Supreme',
-        transformationLore: 'Obsidian-chrome sovereign plate forged with royal gold pauldrons, cyan star-core chest reactor, and flowing cosmic indigo cape.'
-      },
-      {
-        id: 'skin_silvester_seraph',
-        name: 'Celestial Seraph (Platinum & Gold)',
-        rarity: 'Mythic',
-        primaryColor: '#f8fafc',
-        camoPattern: 'silvester_seraph',
-        isLocked: false,
-        visorColor: '#fde047',
-        capeColor: '#facc15',
-        gloveColor: '#e2e8f0',
-        auraColor: '#fde047',
-        multiplier: 'Seraph Radiance',
-        transformationLore: 'Radiant pearl-platinum armor crowned in divine gold light with blazing azure halo rings.'
-      },
-      {
-        id: 'skin_silvester_eclipse',
-        name: 'Abyssal Eclipse (Void Crimson)',
-        rarity: 'Mythic',
-        primaryColor: '#18041c',
-        camoPattern: 'silvester_eclipse',
-        isLocked: false,
-        visorColor: '#f43f5e',
-        capeColor: '#4c0519',
-        gloveColor: '#be123c',
-        auraColor: '#e879f9',
-        multiplier: 'Dark Matter Omega',
-        transformationLore: 'Obsidian-crimson dark matter armor with orbiting magenta star-shards and abyssal aura.'
-      }
+      { id: 'skin_jais_omni_flight', name: '1. Omni-Flight Sovereign', rarity: 'Mythic', primaryColor: '#0c192c', camoPattern: 'silvester_prime', isLocked: false, visorColor: '#38bdf8', capeColor: '#0284c7', gloveColor: '#e0f2fe', auraColor: '#38bdf8', multiplier: 'FORM 1 · FLIGHT', transformationLore: 'Aerodynamic azure-chrome flight armor encircled by crisp stratospheric sky rings.' },
+      { id: 'skin_jais_time_freeze', name: '2. Chronos Time-Freeze', rarity: 'Mythic', primaryColor: '#1e1b4b', camoPattern: 'silvester_prime', isLocked: false, visorColor: '#c084fc', capeColor: '#4c1d95', gloveColor: '#facc15', auraColor: '#a855f7', multiplier: 'FORM 2 · CHRONOS', transformationLore: 'Royal violet temporal plate edged in golden clockwork trim freezing the battlefield.' },
+      { id: 'skin_jais_singularity', name: '3. Black Hole Singularity', rarity: 'Mythic', primaryColor: '#09090b', camoPattern: 'silvester_eclipse', isLocked: false, visorColor: '#f0abfc', capeColor: '#3b0764', gloveColor: '#c026d3', auraColor: '#d946ef', multiplier: 'FORM 3 · GRAVITY', transformationLore: 'Event-horizon obsidian plate veined with crushing fuchsia-violet singularity rings.' },
+      { id: 'skin_jais_meteor_rain', name: '4. Celestial Meteor Rain', rarity: 'Mythic', primaryColor: '#271105', camoPattern: 'silvester_eclipse', isLocked: false, visorColor: '#fb923c', capeColor: '#9a3412', gloveColor: '#f97316', auraColor: '#f97316', multiplier: 'FORM 4 · METEOR', transformationLore: 'Forged volcanic basalt battle armor radiating solar-magma asteroid heat.' },
+      { id: 'skin_jais_divine_overdrive', name: '5. Divine Overdrive (4x)', rarity: 'Mythic', primaryColor: '#f8fafc', camoPattern: 'silvester_seraph', isLocked: false, visorColor: '#fde047', capeColor: '#eab308', gloveColor: '#fef08a', auraColor: '#facc15', multiplier: 'FORM 5 · 4X GOD', transformationLore: 'Radiant pearl-platinum divine armor blazing with golden 4x overdrive light.' },
+      { id: 'skin_jais_mirror_cloak', name: '6. Astral Mirror Cloak', rarity: 'Mythic', primaryColor: '#022c22', camoPattern: 'silvester_prime', isLocked: false, visorColor: '#6ee7b7', capeColor: '#059669', gloveColor: '#cbd5e1', auraColor: '#10b981', multiplier: 'FORM 6 · MIRROR', transformationLore: 'Emerald prism reflective armor refracting incoming attacks into harmless light.' },
+      { id: 'skin_jais_tachyon_step', name: '7. Tachyon Flash Step', rarity: 'Mythic', primaryColor: '#082f49', camoPattern: 'silvester_prime', isLocked: false, visorColor: '#7dd3fc', capeColor: '#0ea5e9', gloveColor: '#f8fafc', auraColor: '#38bdf8', multiplier: 'FORM 7 · TACHYON', transformationLore: 'Sleek light-speed armor trailing shimmering hyper-cyan velocity afterimages.' },
+      { id: 'skin_jais_solar_nova', name: '8. Solar Supernova', rarity: 'Mythic', primaryColor: '#422006', camoPattern: 'silvester_seraph', isLocked: false, visorColor: '#fef08a', capeColor: '#f59e0b', gloveColor: '#fde047', auraColor: '#fde047', multiplier: 'FORM 8 · SUPERNOVA', transformationLore: 'Blinding molten-gold star armor burning with the core heat of a dying sun.' },
+      { id: 'skin_jais_zero_blizzard', name: '9. Absolute Zero Blizzard', rarity: 'Mythic', primaryColor: '#e0f2fe', camoPattern: 'silvester_seraph', isLocked: false, visorColor: '#0284c7', capeColor: '#7dd3fc', gloveColor: '#bae6fd', auraColor: '#67e8f9', multiplier: 'FORM 9 · ZERO ICE', transformationLore: 'Crystalline glacial armor radiating sub-zero frost mist and ice-shard orbits.' },
+      { id: 'skin_jais_hellfire', name: '10. Hellfire Judgment', rarity: 'Mythic', primaryColor: '#2a0407', camoPattern: 'silvester_eclipse', isLocked: false, visorColor: '#ff2d3d', capeColor: '#991b1b', gloveColor: '#dc2626', auraColor: '#ef4444', multiplier: 'FORM 10 · HELLFIRE', transformationLore: 'Charred crimson judgment plate engulfed in roaring infernal judgment flames.' },
+      { id: 'skin_jais_thunder_chain', name: '11. Thunder God Chain', rarity: 'Mythic', primaryColor: '#0f172a', camoPattern: 'silvester_prime', isLocked: false, visorColor: '#60a5fa', capeColor: '#1d4ed8', gloveColor: '#93c5fd', auraColor: '#3b82f6', multiplier: 'FORM 11 · THUNDER', transformationLore: 'High-voltage storm sovereign armor crackling with chained sky lightning bolts.' },
+      { id: 'skin_jais_soul_drain', name: '12. Soul Drain Eclipse', rarity: 'Mythic', primaryColor: '#1f0716', camoPattern: 'silvester_eclipse', isLocked: false, visorColor: '#fb7185', capeColor: '#881337', gloveColor: '#f43f5e', auraColor: '#f43f5e', multiplier: 'FORM 12 · ECLIPSE', transformationLore: 'Blood-rose eclipse armor siphoning vitality through pulsing shadow-crimson rings.' },
+      { id: 'skin_jais_reality_slash', name: '13. Reality Slash', rarity: 'Mythic', primaryColor: '#1e1b4b', camoPattern: 'silvester_eclipse', isLocked: false, visorColor: '#818cf8', capeColor: '#3730a3', gloveColor: '#e0e7ff', auraColor: '#6366f1', multiplier: 'FORM 13 · RIFT', transformationLore: 'Spatial-rift indigo vestments bordered by razor-sharp starlight energy seams.' },
+      { id: 'skin_jais_sovereign_roar', name: '14. Sovereign Roar', rarity: 'Mythic', primaryColor: '#18181b', camoPattern: 'silvester_seraph', isLocked: false, visorColor: '#fbbf24', capeColor: '#b45309', gloveColor: '#f59e0b', auraColor: '#fbbf24', multiplier: 'FORM 14 · SOVEREIGN', transformationLore: 'Imperial obsidian-and-gold emperor armor emitting dominating golden shockwaves.' },
+      { id: 'skin_jais_omega_apocalypse', name: '15. Omega Apocalypse', rarity: 'Mythic', primaryColor: '#09090b', camoPattern: 'silvester_prime', isLocked: false, visorColor: '#fde047', capeColor: '#581c87', gloveColor: '#eab308', auraColor: '#c084fc', multiplier: 'FORM 15 · OMEGA', transformationLore: 'Ultimate cosmic-violet and gold antimatter armor unleashing full arena annihilation.' },
     ],
-    selectedSkinId: 'skin_silvester_prime',
+    selectedSkinId: 'skin_jais_omega_apocalypse',
     unlocked: true,
   },
   {
     id: 'maxwell_shodron',
-    name: 'Maxwell Shodron',
+    name: 'The Aether',
     callsign: 'ARCANE SOVEREIGN',
     faction: 'Order of the Astral Veil',
     category: 'legendary',
@@ -1975,12 +2029,12 @@ export const OPERATORS: OperatorData[] = [
       {
         name: 'Elemental Magic Transmission',
         type: '5-Element Form Shift',
-        description: 'Transmutes Maxwell’s Aether robe, halo, and spells between Arcane, Inferno Fire (+35% DMG), Tempest Lightning (+40% Speed & Fire Rate), Glacial Frost (Shield Regen & Freeze), and Eclipse Void (Lifesteal).'
+        description: 'Transmutes The Aether’s robe, halo, and spells between Arcane, Inferno Fire (+35% DMG), Tempest Lightning (+40% Speed & Fire Rate), Glacial Frost (Shield Regen & Freeze), and Eclipse Void (Lifesteal).'
       },
       {
         name: 'Arcane Nova (Cataclysm)',
         type: 'Ultimate Sigil Detonation',
-        description: 'Summons concentric runic rings charged with Maxwell’s active element before unleashing a 24m shockwave that obliterates nearby foes.'
+        description: 'Summons concentric runic rings charged with The Aether’s active element before unleashing a 24m shockwave that obliterates nearby foes.'
       },
       {
         name: 'Elemental Stasis Surge',
@@ -3622,6 +3676,35 @@ export const OPERATORS: OperatorData[] = [
 
 export const ARENA_MAPS: ArenaMap[] = [
   {
+    id: 'the_moon',
+    name: 'The Moon — Lunar Crater',
+    codename: 'LUNA-ZERO',
+    location: 'Mare Tranquillitatis (Earthrise Sector)',
+    description: 'Vacuum battlefield on Earth’s Moon. Sculpted impact craters, basalt boulders, lunar outpost, Earthrise horizon, and 0.38x low-gravity physics.',
+    theme: 'the_moon',
+    skyColor: '#02040a',
+    groundColor: '#8b8e94',
+    fogColor: '#050812',
+    fogDensity: 0.0014,
+    lightingPreset: {
+      sunColor: '#fff8eb',
+      sunIntensity: 3.1,
+      sunPosition: [34, 24, -22],
+      hemiSky: '#64748b',
+      hemiGround: '#18181b',
+    },
+    mapSize: { x: 96, z: 96 },
+    maxPlayers: 8,
+    powerUpSpawns: [
+      { type: 'quad_damage', position: [0, 0.8, 0], respawnDelay: 30 },
+      { type: 'speed', position: [-24, 1.5, -24], respawnDelay: 20 },
+      { type: 'health', position: [24, 1.5, 24], respawnDelay: 15 },
+      { type: 'armor', position: [-24, 5.1, 20], respawnDelay: 18 },
+      { type: 'health', position: [26, 1.4, -20], respawnDelay: 15 },
+      { type: 'ammo', position: [0, 1.4, 28], respawnDelay: 12 },
+    ]
+  },
+  {
     id: 'city_z_wasteland',
     name: 'City Z - Ground Zero',
     codename: 'SECTOR-Z',
@@ -3764,6 +3847,178 @@ export const ARENA_MAPS: ArenaMap[] = [
       { type: 'health', position: [-18, 1.2, -18], respawnDelay: 15 },
       { type: 'ammo', position: [18, 1.2, 18], respawnDelay: 12 },
     ]
+  },
+  {
+    id: 'valhalla_citadel',
+    name: 'Valhalla Celestial Citadel',
+    codename: 'ASGARD-01',
+    location: 'Realm Eternal Floating Plaza',
+    description: 'Golden celestial marble arena suspended above the cosmos. Imposing stone pillars, golden statues, and divine lighting.',
+    theme: 'tournament_arena',
+    skyColor: '#1e1b4b',
+    groundColor: '#e2e8f0',
+    fogColor: '#312e81',
+    fogDensity: 0.006,
+    lightingPreset: {
+      sunColor: '#fde047',
+      sunIntensity: 3.2,
+      sunPosition: [30, 55, 25],
+      hemiSky: '#818cf8',
+      hemiGround: '#312e81',
+    },
+    mapSize: { x: 92, z: 92 },
+    maxPlayers: 8,
+    powerUpSpawns: [
+      { type: 'quad_damage', position: [0, 2.2, 0], respawnDelay: 35 },
+      { type: 'armor', position: [-26, 1.2, 0], respawnDelay: 20 },
+      { type: 'armor', position: [26, 1.2, 0], respawnDelay: 20 },
+      { type: 'speed', position: [0, 1.2, -26], respawnDelay: 25 },
+      { type: 'health', position: [-20, 1.2, -20], respawnDelay: 15 },
+      { type: 'ammo', position: [20, 1.2, 20], respawnDelay: 12 },
+    ]
+  },
+  {
+    id: 'cyber_tokyo_rooftop',
+    name: 'Neo-Tokyo Megacity Rooftops',
+    codename: 'TOKYO-SKY',
+    location: 'District 7 Skyscraper Apex',
+    description: 'High-altitude cyberpunk skyscraper battleground with neon signs, rain-slicked helipads, and holographic billboards.',
+    theme: 'cyber_neon',
+    skyColor: '#030712',
+    groundColor: '#1f2937',
+    fogColor: '#0f172a',
+    fogDensity: 0.01,
+    lightingPreset: {
+      sunColor: '#f43f5e',
+      sunIntensity: 2.2,
+      sunPosition: [-35, 40, -25],
+      hemiSky: '#38bdf8',
+      hemiGround: '#111827',
+    },
+    mapSize: { x: 88, z: 88 },
+    maxPlayers: 8,
+    powerUpSpawns: [
+      { type: 'quad_damage', position: [0, 1.5, 0], respawnDelay: 35 },
+      { type: 'health', position: [-24, 1.2, -20], respawnDelay: 15 },
+      { type: 'health', position: [24, 1.2, 20], respawnDelay: 15 },
+      { type: 'armor', position: [0, 4.5, -22], respawnDelay: 20 },
+      { type: 'speed', position: [-20, 1.2, 24], respawnDelay: 25 },
+      { type: 'ammo', position: [22, 1.2, -22], respawnDelay: 12 },
+    ]
+  },
+  {
+    id: 'void_dimension',
+    name: 'Dimensional Rift Void',
+    codename: 'NULL-SECTOR',
+    location: 'End-of-Reality Nexus',
+    description: 'Surreal floating obsidian monoliths suspended in purple starlight and cosmic energy shockwaves.',
+    theme: 'the_moon',
+    skyColor: '#090214',
+    groundColor: '#3b0764',
+    fogColor: '#1e1b4b',
+    fogDensity: 0.012,
+    lightingPreset: {
+      sunColor: '#c084fc',
+      sunIntensity: 2.5,
+      sunPosition: [25, 30, 25],
+      hemiSky: '#a855f7',
+      hemiGround: '#2e1065',
+    },
+    mapSize: { x: 90, z: 90 },
+    maxPlayers: 8,
+    powerUpSpawns: [
+      { type: 'quad_damage', position: [0, 1.2, 0], respawnDelay: 30 },
+      { type: 'speed', position: [-22, 1.5, -22], respawnDelay: 20 },
+      { type: 'health', position: [22, 1.5, 22], respawnDelay: 15 },
+      { type: 'armor', position: [-20, 4.8, 18], respawnDelay: 18 },
+      { type: 'ammo', position: [0, 1.4, 25], respawnDelay: 12 },
+    ]
+  },
+  {
+    id: 'volcanic_caldera',
+    name: 'Magma Caldera Inferno',
+    codename: 'MUSTAFAR-CORE',
+    location: 'Subterranean Magma Vent Sector',
+    description: 'Extreme heat combat zone overlooking glowing lava rivers, obsidian rock arches, and erupting geothermal vents.',
+    theme: 'planet_namek',
+    skyColor: '#2b0905',
+    groundColor: '#451a03',
+    fogColor: '#431407',
+    fogDensity: 0.014,
+    lightingPreset: {
+      sunColor: '#f97316',
+      sunIntensity: 3.0,
+      sunPosition: [35, 25, -20],
+      hemiSky: '#fb923c',
+      hemiGround: '#7c2d12',
+    },
+    mapSize: { x: 86, z: 86 },
+    maxPlayers: 8,
+    powerUpSpawns: [
+      { type: 'quad_damage', position: [0, 1.2, 0], respawnDelay: 35 },
+      { type: 'health', position: [-24, 1.2, -22], respawnDelay: 15 },
+      { type: 'health', position: [24, 1.2, 22], respawnDelay: 15 },
+      { type: 'armor', position: [0, 4.2, -20], respawnDelay: 20 },
+      { type: 'speed', position: [-22, 1.2, 24], respawnDelay: 25 },
+      { type: 'ammo', position: [22, 1.2, -24], respawnDelay: 12 },
+    ]
+  },
+  {
+    id: 'crystal_caverns',
+    name: 'Crystalline Subterranean Cavern',
+    codename: 'CRYSTAL-GHOST',
+    location: 'Deep Underground Quartz Sinks',
+    description: 'Bioluminescent subterranean grotto glowing with giant amethyst and sapphire quartz crystal clusters.',
+    theme: 'planet_namek',
+    skyColor: '#030617',
+    groundColor: '#1e1b4b',
+    fogColor: '#0f172a',
+    fogDensity: 0.011,
+    lightingPreset: {
+      sunColor: '#38bdf8',
+      sunIntensity: 2.4,
+      sunPosition: [-25, 45, 20],
+      hemiSky: '#818cf8',
+      hemiGround: '#1e1b4b',
+    },
+    mapSize: { x: 88, z: 88 },
+    maxPlayers: 8,
+    powerUpSpawns: [
+      { type: 'quad_damage', position: [0, 1.2, 0], respawnDelay: 35 },
+      { type: 'speed', position: [22, 1.2, -22], respawnDelay: 25 },
+      { type: 'health', position: [-22, 1.2, 22], respawnDelay: 15 },
+      { type: 'armor', position: [-22, 4.5, -22], respawnDelay: 20 },
+      { type: 'ammo', position: [22, 1.2, 22], respawnDelay: 12 },
+    ]
+  },
+  {
+    id: 'stark_orbital_platform',
+    name: 'Stark Orbital Defense Platform',
+    codename: 'STARK-STATION',
+    location: 'Low Earth Orbit Satellite Grid',
+    description: 'High-tech aerospace defense platform with metallic catwalks, holographic displays, and panoramic view of Earth below.',
+    theme: 'cyber_neon',
+    skyColor: '#020617',
+    groundColor: '#334155',
+    fogColor: '#0f172a',
+    fogDensity: 0.008,
+    lightingPreset: {
+      sunColor: '#38bdf8',
+      sunIntensity: 2.8,
+      sunPosition: [40, 50, 30],
+      hemiSky: '#60a5fa',
+      hemiGround: '#1e293b',
+    },
+    mapSize: { x: 90, z: 90 },
+    maxPlayers: 8,
+    powerUpSpawns: [
+      { type: 'quad_damage', position: [0, 1.5, 0], respawnDelay: 35 },
+      { type: 'armor', position: [-25, 1.2, 0], respawnDelay: 20 },
+      { type: 'armor', position: [25, 1.2, 0], respawnDelay: 20 },
+      { type: 'speed', position: [0, 1.2, -25], respawnDelay: 25 },
+      { type: 'health', position: [-18, 1.2, -18], respawnDelay: 15 },
+      { type: 'ammo', position: [18, 1.2, 18], respawnDelay: 12 },
+    ]
   }
 ];
 
@@ -3774,13 +4029,18 @@ export interface CameraViewpointPreset {
   cameraFov: number;
   cameraHeight: number;
   cameraShoulder: number;
+  cameraPitchOffset: number;
 }
 
 export const CAMERA_VIEWPOINT_PRESETS: CameraViewpointPreset[] = [
-  { id: 'cinematic', label: 'Cinematic', cameraZoom: 1.0, cameraFov: 54, cameraHeight: 0.0, cameraShoulder: 0.0 },
-  { id: 'closeup', label: 'Close-Up', cameraZoom: 0.72, cameraFov: 48, cameraHeight: 0.22, cameraShoulder: 0.0 },
-  { id: 'shoulder', label: 'Over-Shoulder', cameraZoom: 0.82, cameraFov: 52, cameraHeight: 0.34, cameraShoulder: 0.46 },
-  { id: 'wide', label: 'Wide Tactical', cameraZoom: 1.55, cameraFov: 68, cameraHeight: 0.25, cameraShoulder: 0.0 },
+  { id: 'cinematic', label: 'Cinematic', cameraZoom: 1.0, cameraFov: 54, cameraHeight: 0.0, cameraShoulder: 0.0, cameraPitchOffset: 0 },
+  { id: 'closeup', label: 'Close-Up', cameraZoom: 0.72, cameraFov: 48, cameraHeight: 0.22, cameraShoulder: 0.0, cameraPitchOffset: 0 },
+  { id: 'shoulder', label: 'R-Shoulder', cameraZoom: 0.82, cameraFov: 52, cameraHeight: 0.34, cameraShoulder: 0.46, cameraPitchOffset: 0 },
+  { id: 'left_shoulder', label: 'L-Shoulder', cameraZoom: 0.82, cameraFov: 52, cameraHeight: 0.34, cameraShoulder: -0.46, cameraPitchOffset: 0 },
+  { id: 'low_hero', label: 'Hero Low', cameraZoom: 0.92, cameraFov: 60, cameraHeight: -0.42, cameraShoulder: 0.26, cameraPitchOffset: 8 },
+  { id: 'high_angle', label: 'High Angle', cameraZoom: 1.45, cameraFov: 64, cameraHeight: 2.8, cameraShoulder: 0.0, cameraPitchOffset: -24 },
+  { id: 'top_down', label: 'From Up', cameraZoom: 1.85, cameraFov: 68, cameraHeight: 6.4, cameraShoulder: 0.0, cameraPitchOffset: -48 },
+  { id: 'sky_god', label: 'Sky View', cameraZoom: 2.45, cameraFov: 72, cameraHeight: 9.8, cameraShoulder: 0.0, cameraPitchOffset: -60 },
 ];
 
 export const DEFAULT_SETTINGS: GameSettings = {
@@ -3804,6 +4064,16 @@ export const DEFAULT_SETTINGS: GameSettings = {
   cameraFov: 54,
   cameraHeight: 0.0,
   cameraShoulder: 0.0,
+  cameraPitchOffset: 0,
+  attackTrackingChance: 78,
+  dodgeEvadeDistance: 2.0,
+  cinemaPunchVfx: true,
+  cinemaPunchStyle: 'realistic_3d',
+  cinemaPunchScale: 1.25,
+  fireButtonAim: true,
+  focusHideOnAim: true,
+  ultimateVoices: true,
+  musicTrack: 'auto',
   hudLayout: {
     minimap: { x: 10, y: 15, scale: 1.0 },
     powerUp: { x: 14, y: 54, scale: 1.0 },
@@ -4135,7 +4405,7 @@ export const SILVESTER_PERKS: TacticalPerk[] = [
     name: '15-Power Sovereign Core',
     category: 'offense',
     bonusLabel: '+45% ALL DMG',
-    description: 'Amplifies all 15 Silvester powers, Cosmic Gauntlet bolts, and Omega Apocalypse shockwaves.'
+    description: 'Amplifies all 15 Jais Absolutely transformations, Cosmic Gauntlet bolts, and Omega Apocalypse shockwaves.'
   },
   {
     id: 'perk_silvester_aegis',
@@ -4149,14 +4419,14 @@ export const SILVESTER_PERKS: TacticalPerk[] = [
     name: 'Tachyon Hyper-Glide',
     category: 'mobility',
     bonusLabel: '+35% FLIGHT/SPD',
-    description: 'Pushes Silvester’s sprint, Omni-Flight, and Tachyon Flash Step to apex velocity.'
+    description: 'Pushes Jais Absolutely’s sprint, Omni-Flight, and Tachyon Flash Step to apex velocity.'
   },
   {
     id: 'perk_silvester_eternal',
     name: 'Infinite Sovereign Reservoir',
     category: 'utility',
     bonusLabel: '+50% ENERGY FLOW',
-    description: 'Ultra-fast Omega energy regeneration enabling non-stop chaining across all 15 powers.'
+    description: 'Ultra-fast Omega energy regeneration enabling non-stop chaining across all 15 transformations.'
   }
 ];
 
@@ -4433,4 +4703,269 @@ export function getPerksForOperator(operator: OperatorData): TacticalPerk[] {
   if (HERO_EXTRA_PERKS[operator.id]) return HERO_EXTRA_PERKS[operator.id];
   return TACTICAL_PERKS;
 }
+
+// Starter unlocked operators; Iron Man, Spider-Man, Itachi Uchiha, and Monkey D. Luffy
+// are obtainable in Store via Watch Ads (or purchased with Credits/CP).
+export const STARTER_UNLOCKED_OPERATOR_IDS: string[] = [
+  'vanguard_recon', // Normal starter
+  'king_opm',       // Anime starter
+  'aquaman',        // DC starter
+  'the_baby',       // Legendary starter
+];
+
+export const OPERATOR_SHOP_PRICES: Record<string, { priceCredits: number; priceCP: number }> = {
+  // Normal
+  spectre_neon: { priceCredits: 600, priceCP: 120 },
+  reaper_apex: { priceCredits: 900, priceCP: 180 },
+  dre_titan: { priceCredits: 1200, priceCP: 240 },
+  // DC
+  batman: { priceCredits: 1500, priceCP: 280 },
+  green_lantern: { priceCredits: 2200, priceCP: 420 },
+  wonder_woman: { priceCredits: 2400, priceCP: 450 },
+  the_flash: { priceCredits: 2600, priceCP: 500 },
+  shazam_champion: { priceCredits: 2800, priceCP: 540 },
+  superman: { priceCredits: 3600, priceCP: 700 },
+  // Marvel
+  spider_man: { priceCredits: 1800, priceCP: 340 },
+  iron_man: { priceCredits: 2200, priceCP: 420 },
+  doctor_strange: { priceCredits: 2500, priceCP: 480 },
+  scarlet_witch: { priceCredits: 2700, priceCP: 520 },
+  thor_odinson: { priceCredits: 3000, priceCP: 580 },
+  // Anime
+  yuji_itadori: { priceCredits: 1400, priceCP: 260 },
+  zenitsu_agatsuma: { priceCredits: 1600, priceCP: 300 },
+  tanjiro_kamado: { priceCredits: 1700, priceCP: 320 },
+  itachi_uchiha: { priceCredits: 2200, priceCP: 400 },
+  sasuke_uchiha: { priceCredits: 2400, priceCP: 440 },
+  monkey_d_luffy: { priceCredits: 2400, priceCP: 450 },
+  naruto_uzumaki: { priceCredits: 2500, priceCP: 460 },
+  sung_jinwoo: { priceCredits: 2600, priceCP: 480 },
+  garou_opm: { priceCredits: 2700, priceCP: 500 },
+  muzan_kibutsuji: { priceCredits: 2800, priceCP: 520 },
+  rimuru_tempest: { priceCredits: 3000, priceCP: 560 },
+  satoru_gojo: { priceCredits: 3200, priceCP: 600 },
+  son_goku: { priceCredits: 3500, priceCP: 650 },
+  anos_voldigoad: { priceCredits: 3600, priceCP: 680 },
+  saitama: { priceCredits: 4000, priceCP: 750 },
+  // Legendary
+  the_truth: { priceCredits: 3200, priceCP: 620 },
+  heiliea_valkyrie: { priceCredits: 3400, priceCP: 650 },
+  maxwell_shodron: { priceCredits: 3800, priceCP: 720 },
+  silvester_jais: { priceCredits: 4500, priceCP: 900 },
+};
+
+const STARTER_BASE_PRICING: Record<string, { priceCredits: number; priceCP: number }> = {
+  vanguard_recon: { priceCredits: 1000, priceCP: 200 },
+  king_opm: { priceCredits: 1200, priceCP: 240 },
+  aquaman: { priceCredits: 1800, priceCP: 340 },
+  the_baby: { priceCredits: 2200, priceCP: 420 },
+};
+
+const roundToStep = (val: number, step: number): number =>
+  Math.max(step, Math.round(val / step) * step);
+
+OPERATORS.forEach(op => {
+  const isStarter = STARTER_UNLOCKED_OPERATOR_IDS.includes(op.id);
+  op.unlocked = isStarter;
+  const pricing =
+    OPERATOR_SHOP_PRICES[op.id] ||
+    STARTER_BASE_PRICING[op.id] ||
+    { priceCredits: 2000, priceCP: 400 };
+  if (!isStarter) {
+    op.priceCredits = pricing.priceCredits;
+    op.priceCP = pricing.priceCP;
+  }
+
+  // Every character only starts with their base look (skins[0]) unlocked.
+  // ALL transformations (skinIndex >= 1) are sold individually:
+  // - 1st transformation (skinIndex === 1) costs ~0.8x base price
+  // - 2nd+ transformations (skinIndex >= 2) scale between 2.2x and 4.0x the base character price
+  const baseC = pricing.priceCredits;
+  const baseCP = pricing.priceCP;
+  const lastIdx = op.skins.length - 1;
+  let prevC = 0;
+  let prevCP = 0;
+
+  op.skins.forEach((skin, skinIndex) => {
+    if (skinIndex === 0) {
+      skin.isLocked = false;
+      skin.priceCredits = 0;
+      skin.priceCP = 0;
+      prevC = 0;
+      prevCP = 0;
+      return;
+    }
+
+    skin.isLocked = true;
+    if (skinIndex === 1) {
+      const c = roundToStep(baseC * 0.8, 50);
+      const cp = roundToStep(baseCP * 0.8, 10);
+      skin.priceCredits = c;
+      skin.priceCP = cp;
+      prevC = c;
+      prevCP = cp;
+      return;
+    }
+
+    const mult =
+      lastIdx <= 2 ? 2.5 : 2.2 + ((skinIndex - 2) / (lastIdx - 2)) * 1.8;
+    const minDoubleC = baseC * 2;
+    const maxQuadC = baseC * 4;
+    const minDoubleCP = baseCP * 2;
+    const maxQuadCP = baseCP * 4;
+
+    const c = Math.min(
+      maxQuadC,
+      Math.max(minDoubleC, prevC + 50, roundToStep(baseC * mult, 50))
+    );
+    const cp = Math.min(
+      maxQuadCP,
+      Math.max(minDoubleCP, prevCP + 10, roundToStep(baseCP * mult, 10))
+    );
+    skin.priceCredits = c;
+    skin.priceCP = cp;
+    prevC = c;
+    prevCP = cp;
+  });
+});
+
+export function getRequiredPreviousSkin(op: OperatorData, skinId: string) {
+  const idx = op.skins.findIndex(s => s.id === skinId);
+  if (idx >= 2) {
+    return op.skins[idx - 1];
+  }
+  return null;
+}
+
+export const STARTER_UNLOCKED_SKIN_IDS: string[] = OPERATORS.flatMap(op =>
+  op.skins.filter(s => !s.isLocked).map(s => s.id)
+);
+
+export const DAILY_MISSIONS: DailyMissionItem[] = [
+  {
+    id: 'mission_checkin',
+    title: 'Daily Tactical Check-In',
+    description: 'Report for arena combat duty today to collect your starter stipend.',
+    metric: 'checkin',
+    target: 1,
+    rewardCredits: 250,
+    rewardCP: 60,
+    category: 'daily',
+  },
+  {
+    id: 'mission_eliminations_5',
+    title: 'First Blood Sweep',
+    description: 'Eliminate 5 hostile combatants across any arena mode.',
+    metric: 'kills',
+    target: 5,
+    rewardCredits: 400,
+    rewardCP: 90,
+    category: 'combat',
+  },
+  {
+    id: 'mission_eliminations_15',
+    title: 'Apex Eliminator',
+    description: 'Score 15 eliminations in Deathmatch or 1v1 Ranked.',
+    metric: 'kills',
+    target: 15,
+    rewardCredits: 850,
+    rewardCP: 180,
+    category: 'combat',
+  },
+  {
+    id: 'mission_matches_2',
+    title: 'Frontline Deployment',
+    description: 'Complete 2 full arena matches from start to finish.',
+    metric: 'matches',
+    target: 2,
+    rewardCredits: 450,
+    rewardCP: 100,
+    category: 'daily',
+  },
+  {
+    id: 'mission_win_1',
+    title: 'Arena Champion',
+    description: 'Secure at least 1 Victory in Free-For-All or 1v1 Match.',
+    metric: 'wins',
+    target: 1,
+    rewardCredits: 650,
+    rewardCP: 150,
+    category: 'victory',
+  },
+  {
+    id: 'mission_abilities_6',
+    title: 'Power Surge Mastery',
+    description: 'Trigger 6 special character skills or ultimate abilities in battle.',
+    metric: 'abilities',
+    target: 6,
+    rewardCredits: 350,
+    rewardCP: 75,
+    category: 'mastery',
+  },
+  {
+    id: 'mission_damage_1500',
+    title: 'Heavy Impact Output',
+    description: 'Inflict 1,500 cumulative combat damage against enemies.',
+    metric: 'damage',
+    target: 1500,
+    rewardCredits: 550,
+    rewardCP: 120,
+    category: 'combat',
+  },
+];
+
+export const WATCH_AD_REWARD_TIERS: WatchAdTier[] = [
+  { adNumber: 1, label: 'Watch 1 Full Ad', rewardCredits: 400, rewardCP: 200 },
+  { adNumber: 2, label: 'Watch 2 Ads', rewardCredits: 600, rewardCP: 300 },
+  { adNumber: 3, label: 'Watch 3 Ads', rewardCredits: 800, rewardCP: 500 },
+  { adNumber: 4, label: 'Watch 4+ Ads (Max)', rewardCredits: 1000, rewardCP: 700 },
+];
+
+export function getWatchAdRewardTier(dailyAdsCompletedBefore: number): WatchAdTier {
+  const idx = Math.min(
+    WATCH_AD_REWARD_TIERS.length - 1,
+    Math.max(0, Math.floor(dailyAdsCompletedBefore))
+  );
+  return WATCH_AD_REWARD_TIERS[idx];
+}
+
+export const AD_UNLOCK_HERO_REQUIREMENTS: Array<{
+  operatorId: string;
+  requiredAds: number;
+  tagline: string;
+}> = [
+  {
+    operatorId: 'spider_man',
+    requiredAds: 2,
+    tagline: 'Marvel Web-Slinger · Iron Spider & Symbiote Suits',
+  },
+  {
+    operatorId: 'iron_man',
+    requiredAds: 3,
+    tagline: 'Stark MK-85 Nanotech · Flight & Maximum Unibeam',
+  },
+  {
+    operatorId: 'itachi_uchiha',
+    requiredAds: 4,
+    tagline: 'Mangekyo Phantom · Tsukuyomi & Amber Susanoo',
+  },
+  {
+    operatorId: 'monkey_d_luffy',
+    requiredAds: 5,
+    tagline: 'Sun God Nika · Gear 2nd through Gear 5 Awakening',
+  },
+];
+
+export const ADSTERRA_SMARTLINK_META = {
+  zoneName: 'asiafilm-smartlink',
+  placementName: 'Smartlink_1',
+  placementId: 'b7ed9dc4',
+  url: 'https://asiafilm.org/4/b7ed9dc4dd22c9f1a568ada628cbe852',
+} as const;
+
+export const ADSTERRA_SMARTLINK_URL =
+  import.meta.env?.VITE_ADSTERRA_SMARTLINK_URL || ADSTERRA_SMARTLINK_META.url;
+
+
+
 
