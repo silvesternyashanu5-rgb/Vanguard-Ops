@@ -465,6 +465,7 @@ export default function App() {
     };
 
     const handleOnlineReconnect = () => {
+      if (!auth) return;
       const currentUser = auth.currentUser;
       if (currentUser && cloudUidRef.current === currentUser.uid) {
         void syncSignedInCloudProfile(
@@ -475,6 +476,27 @@ export default function App() {
     };
 
     window.addEventListener('online', handleOnlineReconnect);
+
+    if (!auth) {
+      cloudUidRef.current = null;
+      clearCloudCacheProfile();
+      clearGuestVisitData();
+      if (isMounted) {
+        setAccountEmail(null);
+        const savedGuest = loadSavedGuestRoomProfile();
+        if (savedGuest) {
+          resetLocalSessionProfile(savedGuest);
+          setPlayerEvents(loadGuestRoomEvents());
+        } else {
+          resetLocalSessionProfile(createInitialPlayerProfile('guest_pending', 'Guest Room'));
+          setPlayerEvents([]);
+        }
+      }
+      return () => {
+        isMounted = false;
+        window.removeEventListener('online', handleOnlineReconnect);
+      };
+    }
 
     const unsubAuth = onAuthStateChanged(auth, async user => {
       if (unsubSnapshot) {

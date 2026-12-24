@@ -1,5 +1,6 @@
-import { initializeApp } from 'firebase/app';
+import { FirebaseApp, initializeApp } from 'firebase/app';
 import {
+  Auth,
   getAuth,
   GoogleAuthProvider,
   createUserWithEmailAndPassword,
@@ -11,6 +12,7 @@ import {
 } from 'firebase/auth';
 import {
   doc,
+  Firestore,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
@@ -19,35 +21,71 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+const envApiKey =
+  (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_FIREBASE_API_KEY || '';
+const resolvedApiKey = (firebaseConfig.apiKey || envApiKey || '').trim();
+const resolvedConfig = {
+  ...firebaseConfig,
+  apiKey: resolvedApiKey,
+};
 
-function createFirestoreClient() {
+export const isFirebaseConfigured = Boolean(
+  resolvedConfig.apiKey &&
+    resolvedConfig.projectId &&
+    resolvedConfig.appId &&
+    resolvedConfig.firestoreDatabaseId
+);
+
+function createFirestoreClient(firebaseApp: FirebaseApp): Firestore | null {
   try {
     return initializeFirestore(
-      app,
+      firebaseApp,
       {
         experimentalForceLongPolling: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
       },
-      firebaseConfig.firestoreDatabaseId
+      resolvedConfig.firestoreDatabaseId
     );
   } catch {
     try {
       return initializeFirestore(
-        app,
+        firebaseApp,
         { experimentalForceLongPolling: true },
-        firebaseConfig.firestoreDatabaseId
+        resolvedConfig.firestoreDatabaseId
       );
     } catch {
-      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+      try {
+        return getFirestore(firebaseApp, resolvedConfig.firestoreDatabaseId);
+      } catch {
+        return null;
+      }
     }
   }
 }
 
-export const db = createFirestoreClient();
-export const auth = getAuth(app);
+let appInstance: FirebaseApp | null = null;
+let dbInstance: Firestore | null = null;
+let authInstance: Auth | null = null;
+
+if (isFirebaseConfigured) {
+  try {
+    appInstance = initializeApp(resolvedConfig);
+    dbInstance = createFirestoreClient(appInstance);
+    authInstance = getAuth(appInstance);
+  } catch (err) {
+    console.warn('Firebase initialization skipped; running in offline/local mode.', err);
+    appInstance = null;
+    dbInstance = null;
+    authInstance = null;
+  }
+} else {
+  console.warn('Firebase API key not configured; running in offline/local mode.');
+}
+
+export const db = dbInstance;
+export const auth = authInstance;
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -109,13 +147,13 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: auth?.currentUser?.uid,
+      email: auth?.currentUser?.email,
+      emailVerified: auth?.currentUser?.emailVerified,
+      isAnonymous: auth?.currentUser?.isAnonymous,
+      tenantId: auth?.currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map(provider => ({
+        auth?.currentUser?.providerData?.map(provider => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -128,7 +166,7 @@ export function handleFirestoreError(
 }
 
 async function testConnection() {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+  if (!db || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
     return;
   }
   try {
@@ -151,13 +189,19 @@ export interface GoogleSignInResult {
 let activeGoogleSignIn: Promise<GoogleSignInResult> | null = null;
 
 export async function signInWithGoogle(): Promise<GoogleSignInResult> {
+  if (!auth) {
+    return {
+      user: null,
+      error: 'Cloud sign-in is unavailable in this build. Tap Play as Guest to play offline.',
+    };
+  }
   if (activeGoogleSignIn) {
     return activeGoogleSignIn;
   }
 
   activeGoogleSignIn = (async () => {
     try {
-      const credential = await signInWithPopup(auth, googleProvider);
+      const credential = await signInWithPopup(auth!, googleProvider);
       return { user: credential.user };
     } catch (err: unknown) {
       const code =
@@ -230,6 +274,12 @@ export async function signInWithEmail(
   email: string,
   password: string
 ): Promise<GoogleSignInResult> {
+  if (!auth) {
+    return {
+      user: null,
+      error: 'Cloud sign-in is unavailable in this build. Tap Play as Guest to play offline.',
+    };
+  }
   const cleanEmail = email.trim();
   if (!cleanEmail || !password) {
     return { user: null, error: 'Please enter both your email and password.' };
@@ -250,6 +300,12 @@ export async function signUpWithEmail(
   password: string,
   displayName?: string
 ): Promise<GoogleSignInResult> {
+  if (!auth) {
+    return {
+      user: null,
+      error: 'Cloud sign-in is unavailable in this build. Tap Play as Guest to play offline.',
+    };
+  }
   const cleanEmail = email.trim();
   const cleanName = (displayName || '').trim().slice(0, 48);
   if (!cleanEmail || !password) {
@@ -273,6 +329,7 @@ export async function signUpWithEmail(
 }
 
 export async function signOutUser(): Promise<void> {
+  if (!auth) return;
   try {
     await signOut(auth);
   } catch (err) {

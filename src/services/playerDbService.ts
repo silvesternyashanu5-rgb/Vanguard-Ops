@@ -402,6 +402,14 @@ export async function ensureCloudUserProfile(
   uid: string,
   displayName?: string | null
 ): Promise<PlayerDbProfile> {
+  if (!db) {
+    const cached = loadCloudCacheProfile(uid);
+    return normalizeProfileForToday({
+      ...cached,
+      uid,
+      displayName: displayName || cached.displayName,
+    });
+  }
   const path = `users/${uid}`;
   const ref = doc(db, 'users', uid);
 
@@ -478,6 +486,9 @@ export function subscribeToCloudProfile(
   uid: string,
   onProfile: (profile: PlayerDbProfile) => void
 ): Unsubscribe {
+  if (!db) {
+    return () => {};
+  }
   const path = `users/${uid}`;
   const ref = doc(db, 'users', uid);
 
@@ -503,7 +514,7 @@ export async function saveEquipOrMapToDb(
   selectedOperatorId: string,
   selectedMapId: string
 ): Promise<void> {
-  if (!uid) return;
+  if (!uid || !db) return;
   const path = `users/${uid}`;
   try {
     await updateDoc(doc(db, 'users', uid), {
@@ -524,7 +535,7 @@ export async function saveShopPurchaseToDb(
   uid: string | null,
   nextProfile: PlayerDbProfile
 ): Promise<void> {
-  if (!uid) return;
+  if (!uid || !db) return;
   const clean = normalizeProfileForToday(nextProfile);
   const path = `users/${uid}`;
   try {
@@ -549,7 +560,7 @@ export async function saveMissionOrMatchToDb(
   uid: string | null,
   nextProfile: PlayerDbProfile
 ): Promise<void> {
-  if (!uid) return;
+  if (!uid || !db) return;
   const clean = normalizeProfileForToday(nextProfile);
   const path = `users/${uid}`;
   try {
@@ -584,7 +595,7 @@ export async function saveWatchAdRewardToDb(
   uid: string | null,
   nextProfile: PlayerDbProfile
 ): Promise<void> {
-  if (!uid) return;
+  if (!uid || !db) return;
   const clean = normalizeProfileForToday(nextProfile);
   const path = `users/${uid}`;
   try {
@@ -609,7 +620,7 @@ export async function saveWatchAdRewardToDb(
 }
 
 export async function saveTrainingCompleteToDb(uid: string | null): Promise<void> {
-  if (!uid) return;
+  if (!uid || !db) return;
   const path = `users/${uid}`;
   try {
     await updateDoc(doc(db, 'users', uid), {
@@ -630,8 +641,8 @@ export async function saveDisplayNameToDb(
   displayName: string
 ): Promise<string> {
   const cleanName = sanitizeDisplayName(displayName);
-  if (!uid) return cleanName;
-  if (auth.currentUser && auth.currentUser.uid === uid) {
+  if (!uid || !db) return cleanName;
+  if (auth?.currentUser && auth.currentUser.uid === uid) {
     await updateProfile(auth.currentUser, { displayName: cleanName }).catch(() => {});
   }
   const path = `users/${uid}`;
@@ -655,7 +666,7 @@ export async function savePlayerEventToDb(
   uid: string | null,
   event: PlayerEventRecord
 ): Promise<void> {
-  if (!uid) return;
+  if (!uid || !db) return;
   const clean = sanitizeEventRecord(event);
   if (!clean) return;
   const path = `users/${uid}/events/${clean.id}`;
@@ -683,7 +694,7 @@ export async function savePlayerEventToDb(
 }
 
 export async function loadCloudPlayerEvents(uid: string): Promise<PlayerEventRecord[]> {
-  if (!uid) return [];
+  if (!uid || !db) return [];
   const path = `users/${uid}/events`;
   try {
     const q = query(
