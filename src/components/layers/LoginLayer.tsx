@@ -15,6 +15,7 @@ import {
   signInWithEmail,
   signInWithGoogle,
   signUpWithEmail,
+  subscribeToAuthRedirectError,
 } from '../../services/firebase';
 import { soundEngine } from '../../audio/soundEngine';
 import { VanguardLogo } from '../VanguardLogo';
@@ -49,9 +50,11 @@ export const LoginLayer: React.FC<LoginLayerProps> = ({
     const onOffline = () => setIsOnline(false);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    const unsubRedirectErr = subscribeToAuthRedirectError(msg => setErrorMsg(msg));
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      unsubRedirectErr();
     };
   }, []);
 

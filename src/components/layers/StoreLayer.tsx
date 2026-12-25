@@ -13,12 +13,10 @@ import {
   Gift,
   X,
   CheckCircle2,
-  ExternalLink,
 } from 'lucide-react';
 import { soundEngine } from '../../audio/soundEngine';
 import {
   AD_UNLOCK_HERO_REQUIREMENTS,
-  ADSTERRA_SMARTLINK_META,
   ADSTERRA_SMARTLINK_URL,
   WATCH_AD_REWARD_TIERS,
   getRequiredPreviousSkin,
@@ -464,16 +462,6 @@ export const StoreLayer: React.FC<StoreLayerProps> = ({
             </span>
           </div>
           <div className="flex items-center space-x-2 shrink-0">
-            <a
-              href={ADSTERRA_SMARTLINK_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              referrerPolicy="no-referrer-when-downgrade"
-              className="px-2.5 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[10px] font-mono-tactical font-bold text-cyan-300 flex items-center space-x-1"
-            >
-              <ExternalLink className="w-3 h-3" />
-              <span>Open Ad Tab</span>
-            </a>
             <button
               onClick={closeAdModal}
               className="px-3 py-1 rounded bg-red-500/25 hover:bg-red-500/40 border border-red-400 text-red-200 text-[10px] font-mono-tactical font-black uppercase flex items-center space-x-1"
@@ -518,7 +506,7 @@ export const StoreLayer: React.FC<StoreLayerProps> = ({
                     ? `WATCH FOR FUN · ROUND #${funRoundsCompleted + 1}`
                     : adResult
                     ? `10s REWARD UNLOCKED · STOP IN ${adSecondsRemainingToAutoStop}s`
-                    : `ADSTERRA AD · ${adSecondsRemainingToUnlock}s TO REWARD`}
+                    : `REWARDED AD · ${adSecondsRemainingToUnlock}s TO REWARD`}
                 </p>
                 <p className="text-[9px] sm:text-[10px] font-mono-tactical text-zinc-400 truncate">
                   {adTarget.kind === 'fun'
@@ -532,16 +520,6 @@ export const StoreLayer: React.FC<StoreLayerProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              <a
-                href={ADSTERRA_SMARTLINK_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                referrerPolicy="no-referrer-when-downgrade"
-                className="px-2 sm:px-2.5 py-1.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[10px] font-mono-tactical font-bold text-cyan-300 flex items-center gap-1"
-              >
-                <ExternalLink className="w-3 h-3 shrink-0" />
-                <span className="hidden sm:inline">Open Tab</span>
-              </a>
               <button
                 type="button"
                 onClick={closeAdModal}
@@ -585,44 +563,34 @@ export const StoreLayer: React.FC<StoreLayerProps> = ({
 
           {/* Full-Bleed Ad Viewport (fills remaining screen in portrait & landscape) */}
           <div className="relative flex-1 min-h-0 w-full bg-black overflow-hidden">
-            {/* Fallback layer shown behind the iframe if an advertiser blocks framing */}
+            {/* Fallback layer shown behind the iframe */}
             <div
               className={`absolute inset-0 z-0 bg-gradient-to-br ${currentSlide.accent} flex flex-col items-center justify-center p-4 sm:p-6 text-center`}
             >
-              <div className="max-w-sm w-full rounded-xl bg-black/75 border border-white/20 backdrop-blur-sm p-4 sm:p-5 space-y-3 shadow-2xl">
+              <div className="max-w-sm w-full rounded-xl bg-black/75 border border-white/20 backdrop-blur-sm p-4 sm:p-5 space-y-2.5 shadow-2xl">
                 <p className="text-[10px] font-mono-tactical uppercase tracking-widest text-amber-300 font-bold">
-                  {ADSTERRA_SMARTLINK_META.placementName} · #{ADSTERRA_SMARTLINK_META.placementId}
+                  VANGUARD OPS · REWARDED SHOWCASE
                 </p>
                 <h3 className="text-lg sm:text-xl font-heading font-black uppercase text-white">
                   {adFocusLabel || currentSlide.hero}
                 </h3>
                 <p className="text-xs text-zinc-200 leading-relaxed">
-                  Loading sponsor offer full-screen. If this page stays blank because the advertiser blocks in-app frames, open it directly below.
+                  {currentSlide.subtitle}
                 </p>
-                <a
-                  href={ADSTERRA_SMARTLINK_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  referrerPolicy="no-referrer-when-downgrade"
-                  className="inline-flex items-center justify-center gap-2 w-full py-2.5 px-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-mono-tactical font-black uppercase tracking-wider shadow-lg active:scale-95 transition-all"
-                >
-                  <ExternalLink className="w-4 h-4" />
-                  <span>Open Ad Directly</span>
-                </a>
               </div>
             </div>
 
             <iframe
               key={
                 adTarget.kind === 'fun'
-                  ? `fun-ad-smartlink-${funRoundsCompleted}`
-                  : `reward-ad-smartlink-${adTarget.kind}-${adFocusLabel || 'std'}`
+                  ? `fun-ad-view-${funRoundsCompleted}`
+                  : `reward-ad-view-${adTarget.kind}-${adFocusLabel || 'std'}`
               }
               src={ADSTERRA_SMARTLINK_URL}
               title={
                 adTarget.kind === 'fun'
-                  ? `Adsterra Smartlink Round ${funRoundsCompleted + 1}`
-                  : 'Adsterra Smartlink Rewarded Ad'
+                  ? `Rewarded Showcase Round ${funRoundsCompleted + 1}`
+                  : 'Rewarded Showcase'
               }
               allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
               allowFullScreen
@@ -711,7 +679,7 @@ export const StoreLayer: React.FC<StoreLayerProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2 relative z-10">
                     <span className="px-2.5 py-0.5 rounded bg-black/65 border border-white/20 text-[10px] font-mono-tactical font-bold text-amber-300 uppercase">
-                      ADSTERRA SMARTLINK · {ADSTERRA_SMARTLINK_META.placementName.toUpperCase()}
+                      SPONSORED REWARD AD · IN-APP
                     </span>
                     <span className="px-3 py-1 rounded bg-black/75 border border-cyan-400/60 text-xs font-mono-tactical font-black text-cyan-300 shrink-0">
                       TIMER: {formatMmSs(funTotalDurationSeconds)}
@@ -795,19 +763,6 @@ export const StoreLayer: React.FC<StoreLayerProps> = ({
                       START FULL-SCREEN {funMinutes}m WATCH ({Math.floor(funTotalDurationSeconds / 20)} × 20s)
                     </span>
                   </button>
-
-                  <div className="flex items-center justify-center">
-                    <a
-                      href={ADSTERRA_SMARTLINK_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      referrerPolicy="no-referrer-when-downgrade"
-                      className="text-[11px] font-mono-tactical text-cyan-300 hover:text-cyan-200 underline underline-offset-2 flex items-center space-x-1"
-                    >
-                      <ExternalLink className="w-3 h-3" />
-                      <span>Open Smartlink in Browser Tab Instead</span>
-                    </a>
-                  </div>
                 </div>
               </div>
             ) : (
@@ -817,7 +772,7 @@ export const StoreLayer: React.FC<StoreLayerProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2 relative z-10">
                     <span className="px-2.5 py-0.5 rounded bg-black/65 border border-white/20 text-[10px] font-mono-tactical font-bold text-amber-300 uppercase">
-                      ADSTERRA SMARTLINK · {ADSTERRA_SMARTLINK_META.placementName.toUpperCase()}
+                      SPONSORED REWARD AD · IN-APP
                     </span>
                     <span className="px-3 py-1 rounded bg-black/75 border border-emerald-400/60 text-xs font-mono-tactical font-black text-emerald-300 shrink-0">
                       10s REWARD · 20s STOP
@@ -885,19 +840,6 @@ export const StoreLayer: React.FC<StoreLayerProps> = ({
                         : `PLAY FULL-SCREEN AD (+${nextAdTier.rewardCredits.toLocaleString()} C / +${nextAdTier.rewardCP} CP)`}
                     </span>
                   </button>
-
-                  <div className="flex items-center justify-center">
-                    <a
-                      href={ADSTERRA_SMARTLINK_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      referrerPolicy="no-referrer-when-downgrade"
-                      className="text-[11px] font-mono-tactical text-emerald-300 hover:text-emerald-200 underline underline-offset-2 flex items-center space-x-1"
-                    >
-                      <ExternalLink className="w-3 h-3" />
-                      <span>Open Smartlink in Browser Tab Instead</span>
-                    </a>
-                  </div>
                 </div>
               </div>
             )}
@@ -1057,16 +999,6 @@ export const StoreLayer: React.FC<StoreLayerProps> = ({
                   <span className="px-2.5 py-0.5 rounded bg-black/50 border border-amber-500/30 text-amber-300">
                     LIFETIME TOTAL: {totalAdsWatched} {totalAdsWatched === 1 ? 'AD' : 'ADS'}
                   </span>
-                  <a
-                    href={ADSTERRA_SMARTLINK_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    referrerPolicy="no-referrer-when-downgrade"
-                    className="px-2.5 py-0.5 rounded bg-black/50 hover:bg-zinc-900 border border-cyan-500/40 text-cyan-300 flex items-center space-x-1 transition-colors"
-                  >
-                    <ExternalLink className="w-3 h-3" />
-                    <span>SPONSOR SMARTLINK</span>
-                  </a>
                 </div>
               </div>
 
@@ -1434,7 +1366,7 @@ export const StoreLayer: React.FC<StoreLayerProps> = ({
                   All Character Transformations
                 </h2>
                 <p className="text-[11px] text-zinc-400 font-mono-tactical mt-0.5">
-                  Buying a hero unlocks only their base form. Unlock Tier 1 before Tier 2+ (2.2x–4x base price), or watch an Adsterra ad to try any form for 2 Games!
+                  Buying a hero unlocks only their base form. Unlock Tier 1 before Tier 2+ (2.2x–4x base price), or watch an ad to try any form for 2 Games!
                 </p>
               </div>
             </div>

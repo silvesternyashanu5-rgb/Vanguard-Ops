@@ -2,10 +2,12 @@ import { FirebaseApp, initializeApp } from 'firebase/app';
 import {
   Auth,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   User,
@@ -88,6 +90,41 @@ export const db = dbInstance;
 export const auth = authInstance;
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+let pendingRedirectAuthError: string | null = null;
+const redirectAuthErrorListeners = new Set<(err: string) => void>();
+
+export function subscribeToAuthRedirectError(listener: (err: string) => void): () => void {
+  redirectAuthErrorListeners.add(listener);
+  if (pendingRedirectAuthError) {
+    listener(pendingRedirectAuthError);
+  }
+  return () => {
+    redirectAuthErrorListeners.delete(listener);
+  };
+}
+
+function getCurrentHost(): string {
+  if (typeof window === 'undefined') return 'this domain';
+  return window.location.hostname || window.location.origin || 'this domain';
+}
+
+function isTopLevelStandaloneWindow(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self === window.top;
+  } catch {
+    return false;
+  }
+}
+
+if (authInstance) {
+  void getRedirectResult(authInstance).catch((err: unknown) => {
+    const mapped = mapAuthErrorMessage(err, 'Unable to complete Google sign-in.');
+    pendingRedirectAuthError = mapped;
+    redirectAuthErrorListeners.forEach(cb => cb(mapped));
+  });
+}
 
 export function isFirestoreOfflineError(error: unknown): boolean {
   const code =
@@ -192,16 +229,17 @@ export async function signInWithGoogle(): Promise<GoogleSignInResult> {
   if (!auth) {
     return {
       user: null,
-      error: 'Cloud sign-in is unavailable in this build. Tap Play as Guest to play offline.',
+      error: 'Cloud sign-in is not configured in this build (missing FIREBASE_API_KEY). Add FIREBASE_API_KEY in GitHub Repo Settings → Secrets → Actions, or tap Play as Guest below.',
     };
   }
   if (activeGoogleSignIn) {
     return activeGoogleSignIn;
   }
 
+  pendingRedirectAuthError = null;
   activeGoogleSignIn = (async () => {
     try {
-      const credential = await signInWithPopup(auth!, googleProvider);
+      const credential = await signInWithPopup(auth, googleProvider);
       return { user: credential.user };
     } catch (err: unknown) {
       const code =
@@ -210,29 +248,31 @@ export async function signInWithGoogle(): Promise<GoogleSignInResult> {
           : '';
 
       if (
+        (code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment') &&
+        isTopLevelStandaloneWindow()
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return { user: null, cancelled: true };
+        } catch (redirectErr: unknown) {
+          return {
+            user: null,
+            error: mapAuthErrorMessage(redirectErr, 'Unable to complete Google sign-in.'),
+          };
+        }
+      }
+
+      if (
         code === 'auth/popup-closed-by-user' ||
         code === 'auth/cancelled-popup-request'
       ) {
         return { user: null, cancelled: true };
       }
 
-      if (code === 'auth/popup-blocked') {
-        return {
-          user: null,
-          error: 'Sign-in popup was blocked by your browser. Please allow popups and try again.',
-        };
-      }
-
-      if (code === 'auth/unauthorized-domain') {
-        return {
-          user: null,
-          error: 'This domain is not authorized for Google sign-in yet.',
-        };
-      }
-
       return {
         user: null,
-        error: err instanceof Error ? err.message : 'Unable to complete Google sign-in.',
+        error: mapAuthErrorMessage(err, 'Unable to complete Google sign-in.'),
       };
     } finally {
       activeGoogleSignIn = null;
@@ -247,8 +287,28 @@ function mapAuthErrorMessage(err: unknown, fallback: string): string {
     typeof err === 'object' && err !== null && 'code' in err
       ? String((err as { code?: unknown }).code)
       : '';
+  const rawMessage = err instanceof Error ? err.message : String(err || '');
+  const lowerMessage = rawMessage.toLowerCase();
+  const host = getCurrentHost();
+
+  if (
+    code === 'auth/requests-from-referer-blocked' ||
+    lowerMessage.includes('requests-from-referer')
+  ) {
+    return `Google Cloud API key referrer restriction blocked "${host}". In Google Cloud Console → APIs & Services → Credentials, allow "https://${host}/*" and "https://decoded-presence-cklwk.firebaseapp.com/*".`;
+  }
+
+  if (code === 'auth/api-key-not-valid' || code === 'auth/invalid-api-key' || lowerMessage.includes('api-key-not-valid')) {
+    return 'Firebase API key is invalid or blocked for Identity Toolkit API. Check FIREBASE_API_KEY and Google Cloud API restrictions.';
+  }
 
   switch (code) {
+    case 'auth/unauthorized-domain':
+      return `Add "${host}" to Firebase Console → Authentication → Settings → Authorized domains to enable sign-in on this site.`;
+    case 'auth/popup-blocked':
+      return 'Sign-in popup was blocked by your browser. Please allow popups and try again.';
+    case 'auth/operation-not-supported-in-this-environment':
+      return 'Google sign-in popup is not supported in this browser window. Try opening the site directly in Chrome.';
     case 'auth/invalid-email':
       return 'Please enter a valid email address.';
     case 'auth/invalid-credential':
@@ -260,13 +320,13 @@ function mapAuthErrorMessage(err: unknown, fallback: string): string {
     case 'auth/weak-password':
       return 'Password must be at least 6 characters long.';
     case 'auth/operation-not-allowed':
-      return 'Email & Password sign-in is not enabled in Firebase Console yet. Use Continue with Google Email below, or enable Email/Password in Firebase Auth settings.';
+      return 'Email & Password sign-in is not enabled in Firebase Console yet. Enable Email/Password in Firebase Auth → Sign-in method, or use Continue with Google Email below.';
     case 'auth/too-many-requests':
       return 'Too many attempts. Please wait a moment before trying again.';
     case 'auth/network-request-failed':
       return 'Network connection unavailable. Check your internet or play as Guest.';
     default:
-      return err instanceof Error ? err.message : fallback;
+      return rawMessage || fallback;
   }
 }
 
@@ -277,7 +337,7 @@ export async function signInWithEmail(
   if (!auth) {
     return {
       user: null,
-      error: 'Cloud sign-in is unavailable in this build. Tap Play as Guest to play offline.',
+      error: 'Cloud sign-in is not configured in this build (missing FIREBASE_API_KEY). Add FIREBASE_API_KEY in GitHub Repo Settings → Secrets → Actions, or tap Play as Guest below.',
     };
   }
   const cleanEmail = email.trim();
@@ -303,7 +363,7 @@ export async function signUpWithEmail(
   if (!auth) {
     return {
       user: null,
-      error: 'Cloud sign-in is unavailable in this build. Tap Play as Guest to play offline.',
+      error: 'Cloud sign-in is not configured in this build (missing FIREBASE_API_KEY). Add FIREBASE_API_KEY in GitHub Repo Settings → Secrets → Actions, or tap Play as Guest below.',
     };
   }
   const cleanEmail = email.trim();
